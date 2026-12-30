@@ -17,7 +17,6 @@
 package dev.patrickgold.florisboard.ime.nlp
 
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
-import org.florisboard.libnative.FlorisNative
 
 /**
  * Learns from a word being erased and typed again: "thde ", back, "the ".
@@ -36,6 +35,8 @@ class TokenRewindTracker(
     private val maxHistory: Int = 16,
     private val rewindTimeoutMs: Long = 15_000L,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Takes a slip and the word it was put right to. */
+    private val learn: (typed: String, meant: String) -> Unit = { _, _ -> },
 ) {
     /**
      * @param typed what the person themselves typed for this token: the token
@@ -102,13 +103,7 @@ class TokenRewindTracker(
             erased.length >= 2 && text.length >= 2 && !erased.equals(text, ignoreCase = true)
         ) {
             onCorrectionCaptured?.invoke(erased, text, rewind.depth, rewind.partialNextWordChars)
-            try {
-                if (FlorisNative.isAvailable()) {
-                    FlorisNative.recordPersonalCorrection(erased, text)
-                }
-            } catch (_: Throwable) {
-                // Safety containment
-            }
+            learn(erased, text)
             FlightRecorderManager.logRetroactiveRewind(
                 erasedToken = erased,
                 replacementToken = text,

@@ -999,6 +999,10 @@ pub struct NlpEngine {
     /// table's ids index this same order.
     word_ids: std::collections::HashMap<String, u32>,
     /// Words the USER taught this keyboard (accepted suggestions, boosts) —
+/// From here up a dictionary entry is a word people write. Below it the shipped
+/// list is mostly junk from the web ("teh", "imm" and "tue" are all at 60).
+const AUTOCOMMIT_MIN_FREQ: u32 = 150;
+
     /// the part of the trie that must survive restarts. Persisted via
     /// [`crate::persist`]; capped there so it can never bloat.
     learned_words: std::collections::HashMap<String, u32>,
@@ -1684,7 +1688,6 @@ impl NlpEngine {
     fn has_strong_prefix_pair(&self, token: &str) -> bool {
         const STRONG_PAIR: u8 = 200;
         // the same "solidly real" floor the commit stages use
-        const AUTOCOMMIT_MIN_FREQ: u32 = 150;
         if !token.is_ascii() || token.len() < 5 || self.bigrams.is_empty() {
             return false;
         }
@@ -1940,14 +1943,26 @@ impl NlpEngine {
         }
     }
 
-    /// Whether this keyboard learned `word` from its user, as opposed to
-    /// shipping with it.
+    /// Whether `word` is only here because the user taught it, so that
+    /// forgetting it makes a difference they can see. "because" picks up a
+    /// boost from being tapped and stays a word whatever happens to it; "teh"
+    /// ships as junk and counts.
     pub fn is_learned_word(&self, word: &str) -> bool {
-        self.learned_words.contains_key(&word.trim().to_lowercase())
+        let w = word.trim().to_lowercase();
+        self.learned_words.contains_key(&w) && self.shipped_freq(&w) < AUTOCOMMIT_MIN_FREQ
     }
 
-    /// Unlearns a word: its boost, its pairs and every correction that leads
-    /// to or from it. A shipped word goes back to its shipped frequency; one
+    /// The frequency `word` came with, in either built-in list.
+    fn shipped_freq(&self, word_lower: &str) -> u32 {
+        crate::core_dict::CORE_DICTIONARY
+            .iter()
+            .filter(|&&(c, _)| c == word_lower)
+            .map(|&(_, f)| f)
+            .fold(self.corpus_freq(word_lower), u32::max)
+    }
+
+    /// Unlearns a word: its boost, its pairs, every correction that leads to
+    /// or from it, and the refusals that made the keyboard leave it alone. A shipped word goes back to its shipped frequency; one
     /// that only ever came from the user leaves the dictionary.
     pub fn forget_word(&mut self, word: &str) {
         let w = word.trim().to_lowercase();
@@ -1957,19 +1972,17 @@ impl NlpEngine {
         self.learned_words.remove(&w);
         self.word_epochs.remove(&w);
         self.session_recency.retain(|s| *s != w);
-        self.personal_bigrams.retain(|(a, b), _| *a != w && *b != w);
+        // What they write AFTER a word that stays in the dictionary is still
+        // worth knowing.
+        let shipped = self.shipped_freq(&w);
+        self.personal_bigrams.retain(|(a, b), _| *b != w && (shipped > 0 || *a != w));
         self.personal_corrections.remove(&w);
         for targets in self.personal_corrections.values_mut() {
             targets.remove(&w);
         }
         self.personal_corrections.retain(|_, targets| !targets.is_empty());
-        let core = crate::core_dict::CORE_DICTIONARY
-            .iter()
-            .filter(|&&(c, _)| c == w)
-            .map(|&(_, f)| f)
-            .max()
-            .unwrap_or(0);
-        match self.corpus_freq(&w).max(core) {
+        self.rejected_corrections.retain(|(typed, _), _| *typed != w);
+        match shipped {
             0 => {
                 self.trie.remove(&w);
             }
@@ -2463,7 +2476,6 @@ impl NlpEngine {
         // Words below this unigram floor are junk-band or vanishingly rare:
         // they may be SUGGESTED but never auto-committed over the user's
         // typed text (same 150 convention as merge repair and the splitter).
-        const AUTOCOMMIT_MIN_FREQ: u32 = 150;
         let is_exact = self.trie.contains(&trimmed_lower);
         let has_internal_uppercase = trimmed.chars().skip(1).any(|c| c.is_uppercase());
         let mut candidates: Vec<RankedCandidate> = Vec::with_capacity(max_candidates);
@@ -2543,9 +2555,12 @@ impl NlpEngine {
         let personal_pin: Option<String> = personal.as_ref().map(|(w, _)| w.clone());
         let personal_auto = personal.as_ref().is_some_and(|(intended, n)| {
             // Junk entries ("teh", "imm", "tue" all ship at 60) still count
-            // as typos unless the pair only adds or drops an ending.
+            // as typos unless the pair only adds or drops an ending. The
+            // user's own words and the built-in list ("vs", "ta") are real.
             let intended = intended.to_lowercase();
-            let is_real_word = is_exact && self.corpus_freq(&trimmed_lower) >= AUTOCOMMIT_MIN_FREQ;
+            let is_real_word = is_exact
+                && (self.is_learned(&trimmed_lower)
+                    || self.trie.get_frequency(&trimmed_lower).unwrap_or(0) >= AUTOCOMMIT_MIN_FREQ);
             let same_stem = intended.starts_with(&trimmed_lower) || trimmed_lower.starts_with(&intended);
             let respelling = crate::british_spelling::to_british_spelling(&trimmed_lower) == Some(intended.as_str());
             *n >= PERSONAL_AUTOCOMMIT_MIN_OBSERVATIONS

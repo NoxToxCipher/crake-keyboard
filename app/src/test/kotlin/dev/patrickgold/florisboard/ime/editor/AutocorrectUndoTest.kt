@@ -47,7 +47,22 @@ private class UndoField(var text: String = "") {
         return change.original
     }
 
-    fun kept() = undo.keptWord(text.length, text)?.original
+    /** A punctuation key, with or without the space the keyboard adds. */
+    fun mark(mark: String, space: String = " ") {
+        val cursor = text.length
+        text += mark + space
+        undo.onTextCommitted(mark, cursor, mark + space)
+    }
+
+    fun autocorrectAtMark(typed: String, to: String, mark: String, space: String = " ") {
+        text += to
+        undo.arm(typed, to, text.length, WordSuggestionCandidate(to))
+        mark(mark, space)
+    }
+
+    /** The end of a word: the word kept here, and whether it counts against the correction. */
+    fun ends(isDecisive: Boolean = true) =
+        undo.wordEnds(text.length, text, isDecisive)?.let { it.endsHere to it.isRefusal }
 }
 
 class AutocorrectUndoTest : FunSpec({
@@ -57,9 +72,62 @@ class AutocorrectUndoTest : FunSpec({
             text shouldBe "my gala "
             back() shouldBe "galah"
             text shouldBe "my galah"
-            kept() shouldBe "galah"
-            // asked once only
-            kept() shouldBe null
+            ends() shouldBe (true to true)
+        }
+    }
+
+    test("a kept word stays kept however often its end is reached, and counts once") {
+        with(UndoField("my ")) {
+            autocorrect("galah", "gala")
+            back()
+            ends() shouldBe (true to true)
+            insert(" ")
+            back() shouldBe null
+            ends(isDecisive = false) shouldBe (true to false)
+            ends() shouldBe (true to false)
+        }
+    }
+
+    test("taking the space off to add a comma does not count against a good correction") {
+        with(UndoField()) {
+            autocorrect("teh", "the")
+            back()
+            ends(isDecisive = false) shouldBe (true to false)
+            mark(",")
+            for (c in "and") insert(c.toString())
+            ends() shouldBe (false to false)
+        }
+    }
+
+    test("a correction made by the full stop is refused by typing the word again") {
+        with(UndoField("my ")) {
+            autocorrectAtMark("galah", "gala", ".")
+            repeat("gala. ".length) { back() shouldBe null }
+            text shouldBe "my "
+            for (c in "galah") insert(c.toString())
+            ends(isDecisive = false) shouldBe (true to true)
+            mark(".")
+            text shouldBe "my galah. "
+        }
+    }
+
+    test("deleting the space after a good correction and its full stop brings no typo back") {
+        with(UndoField("in ")) {
+            autocorrectAtMark("teh", "the", ".")
+            back() shouldBe null
+            text shouldBe "in the."
+            mark(".", space = "")
+            ends() shouldBe null
+        }
+    }
+
+    test("once they have written on, clearing it all and starting again refuses nothing") {
+        with(UndoField()) {
+            autocorrectAtMark("Im", "I'm", ",")
+            for (c in "ok") insert(c.toString())
+            repeat(text.length) { back() }
+            for (c in "Im") insert(c.toString())
+            ends() shouldBe null
         }
     }
 
@@ -78,13 +146,13 @@ class AutocorrectUndoTest : FunSpec({
             back()
             repeat(5) { back() }
             for (c in "galah") insert(c.toString())
-            kept() shouldBe "galah"
+            ends() shouldBe (true to true)
         }
         with(UndoField("a ")) {
             autocorrect("galah", "gala")
             back()
             insert("s")
-            kept() shouldBe null
+            ends() shouldBe null
         }
     }
 
@@ -102,11 +170,17 @@ class AutocorrectUndoTest : FunSpec({
         }
     }
 
-    test("a change of capitals is not an auto-correction to undo") {
+    test("a first capital is not taken back, an acronym is") {
+        for ((typed, to) in listOf("i" to "I", "sarah" to "Sarah")) {
+            with(UndoField()) {
+                autocorrect(typed, to)
+                back() shouldBe null
+                text shouldBe to
+            }
+        }
         with(UndoField()) {
-            autocorrect("i", "I")
-            back() shouldBe null
-            text shouldBe "I"
+            autocorrect("ssh", "SSH")
+            back() shouldBe "ssh"
         }
     }
 

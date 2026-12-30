@@ -83,14 +83,16 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     val autoSpace = AutoSpaceState()
     val phantomSpace = PhantomSpaceState()
     val massSelection = MassSelectionState()
-    val tokenRewindTracker = TokenRewindTracker()
+    val tokenRewindTracker = TokenRewindTracker(learn = { typed, meant -> nlpManager.learnCorrection(typed, meant) })
     private val autocorrectUndo = AutocorrectUndo()
 
     private fun currentInputConnection() = FlorisImeService.currentInputConnection()
 
     override fun handleStartInputView(editorInfo: FlorisEditorInfo, isRestart: Boolean) {
         tokenRewindTracker.reset()
-        autocorrectUndo.reset()
+        // Some apps restart input after every change they make to the text. The
+        // offer checks position and text itself, so it survives that.
+        if (!isRestart) autocorrectUndo.reset()
         autoSpace.setInactive()
         if (!prefs.correction.rememberCapsLockState.get()) {
             activeState.inputShiftState = InputShiftState.UNSHIFTED
@@ -248,7 +250,15 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     private fun markAutoSpace() = autoSpace.setActive(activeContent.selection.end)
 
     override fun commitChar(char: String): Boolean {
-        autocorrectUndo.disarm()
+        val cursor = activeContent.selection.start
+        return commitCharSpaced(char).also {
+            val content = activeContent
+            val inserted = content.textBeforeSelection.takeLast((content.selection.start - cursor).coerceAtLeast(0))
+            autocorrectUndo.onTextCommitted(char, cursor, inserted)
+        }
+    }
+
+    private fun commitCharSpaced(char: String): Boolean {
         val isApostrophe = char.length == 1 && (char[0] == '\'' || char[0] == '’' || char[0] == '‘' || char[0] == '´' || char[0] == '`')
         if (isApostrophe) {
             // Contraction & quote apostrophes must never trigger auto-spacing or phantom spaces
@@ -351,12 +361,12 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     }
 
     /**
-     * At the end of a word: the word the person took back from autocorrect and
-     * is now keeping, if that is what stands before the cursor.
+     * At the end of a word: the word the person took back from autocorrect, if
+     * they are keeping it. See [AutocorrectUndo.wordEnds].
      */
-    fun keptWordBeforeCursor(): AutocorrectUndo.Change? {
+    fun wordTakenBack(isDecisive: Boolean): AutocorrectUndo.Kept? {
         val content = activeContent
-        return autocorrectUndo.keptWord(content.selection.start, content.textBeforeSelection)
+        return autocorrectUndo.wordEnds(content.selection.start, content.textBeforeSelection, isDecisive)
     }
 
     /**
@@ -397,11 +407,6 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             !judgedSpan.isNullOrEmpty() && wholeRun.endsWith(judgedSpan) -> judgedSpan
             else -> wholeRun
         }
-        // They took the engine's word back and picked another for the same
-        // slip: that is the correction worth learning.
-        if (!isAutoCommit && !activeState.isIncognitoMode) {
-            keptWordBeforeCursor()?.let { FlorisNative.recordPersonalCorrection(it.original.trim(), text) }
-        }
         val start = content.selection.start - tokenBeforeCursor.length
         if (tokenBeforeCursor.isNotEmpty()) {
             runBlocking {
@@ -427,7 +432,9 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         )
         return super.commitText(committed).also {
             updateLastCommitPosition()
-            if (isAutoCommit && tokenBeforeCursor.isNotEmpty()) {
+            // Only the engine's own guesses (they carry the span they judged).
+            // A snippet was asked for by typing its shortcut.
+            if (isAutoCommit && !judgedSpan.isNullOrEmpty()) {
                 autocorrectUndo.arm(
                     original = if (isPhantomSpaceActive) "$SPACE$tokenBeforeCursor" else tokenBeforeCursor,
                     committed = committed,

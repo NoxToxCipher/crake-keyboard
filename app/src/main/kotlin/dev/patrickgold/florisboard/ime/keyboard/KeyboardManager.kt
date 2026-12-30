@@ -581,6 +581,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         if (editorInstance.tryPerformEnterCommitRaw()) {
             return
         }
+        keepsWordTakenBack(isDecisive = true)
         if (info.imeOptions.flagNoEnterAction || info.inputAttributes.flagTextMultiLine && isShiftPressed) {
             editorInstance.performEnter()
         } else {
@@ -673,21 +674,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * "https://youth" and "wd" + "4" must not become "we4". Apostrophes are
      * word-internal and stay allowed.
      */
-    private fun terminatorAutoCommitCandidate(): SuggestionCandidate? {
-        // The person took this very correction back and is ending the word
-        // again: they mean it.
-        editorInstance.keptWordBeforeCursor()?.let { kept ->
-            if (!activeState.isIncognitoMode) {
-                scope.launch {
-                    kept.candidate.sourceProvider?.notifyCommitReverted(
-                        subtype = subtypeManager.activeSubtype,
-                        originalText = kept.original.trim(),
-                        candidate = kept.candidate,
-                    )
-                }
-            }
-            return null
-        }
+    private fun terminatorAutoCommitCandidate(isDecisive: Boolean = false): SuggestionCandidate? {
+        if (keepsWordTakenBack(isDecisive)) return null
         // Never in a URI, email or (visible) password field: "corect horse"
         // must stay the passphrase typed (review 2026-09-18).
         if (activeState.keyVariation == KeyVariation.URI ||
@@ -711,11 +699,29 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
     }
 
     /**
+     * Whether the word ending here is one the person took back from
+     * autocorrect: they mean it, so it must not be corrected again.
+     */
+    private fun keepsWordTakenBack(isDecisive: Boolean): Boolean {
+        val kept = editorInstance.wordTakenBack(isDecisive) ?: return false
+        if (kept.isRefusal && !activeState.isIncognitoMode) {
+            scope.launch {
+                kept.change.candidate.sourceProvider?.notifyCommitReverted(
+                    subtype = subtypeManager.activeSubtype,
+                    originalText = kept.change.original.trim(),
+                    candidate = kept.change.candidate,
+                )
+            }
+        }
+        return kept.endsHere
+    }
+
+    /**
      * Handles a hardware [KeyEvent.KEYCODE_SPACE] event. Same as [handleSpace],
      * but skips handling changing to characters keyboard and double space periods.
      */
     fun handleHardwareKeyboardSpace() {
-        val candidate = terminatorAutoCommitCandidate()
+        val candidate = terminatorAutoCommitCandidate(isDecisive = true)
         candidate?.let { commitCandidate(it, isAutoCommit = true) }
         // Skip handling changing to characters keyboard and double space periods
         // TODO: this is whether we commit space after selecting candidate. Should be determined by SuggestionProvider
@@ -739,7 +745,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             returnToCharactersAfterSpace()
             return
         }
-        val candidate = terminatorAutoCommitCandidate()
+        val candidate = terminatorAutoCommitCandidate(isDecisive = true)
         if (candidate != null) {
             commitCandidate(candidate, isAutoCommit = true)
         } else if (prefs.devtools.flightRecorderEnabled.get()) {
@@ -1288,6 +1294,9 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             KeyEvent.KEYCODE_ENTER -> {
                 handleEnter()
                 return true
+            }
+            KeyEvent.KEYCODE_DEL -> {
+                return event?.hasNoModifiers() == true && editorInstance.takeBackAutocorrect()
             }
             KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> {
                 inputEventDispatcher.sendDown(TextKeyData.SHIFT)

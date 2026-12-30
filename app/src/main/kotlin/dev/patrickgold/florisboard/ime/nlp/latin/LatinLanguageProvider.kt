@@ -519,6 +519,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             learnedStore.save(data)
             FlorisNative.exportTouchOffsets()?.let { offsetsStore.save(it) }
         } catch (e: Exception) {
+    // One at a time: a tap can teach a word and a correction together, and two
+    // saves writing the same file would leave one that cannot be read back.
+    @Synchronized
             flogDebug { "learned state persist failed: ${e.message}" }
         }
     }
@@ -534,6 +537,15 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // same and must not teach the keyboard "teh".
         if (FlorisNative.recordRejectedCorrection(originalText, candidate.text.toString())) {
             FlorisNative.insertWord(originalText, 100)
+    override suspend fun notifyWordCorrected(subtype: Subtype, typed: String, meant: String) {
+        if (!FlorisNative.isAvailable()) return
+        FlorisNative.recordPersonalCorrection(typed, meant)
+        // Saved at once, and past the suggestion cache: it used to wait for
+        // some later tap, so a lesson took effect at a moment that had nothing
+        // to do with it, or was lost with the process.
+        persistLearnedState()
+    }
+
         }
         persistLearnedState()
     }

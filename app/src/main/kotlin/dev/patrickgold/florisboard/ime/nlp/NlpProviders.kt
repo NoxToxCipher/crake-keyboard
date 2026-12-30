@@ -165,6 +165,12 @@ interface SuggestionProvider : NlpProvider {
     ) {}
 
     /**
+     * Is called when the user erased [typed] and wrote [meant] in its place.
+     * Default: ignore.
+     */
+    suspend fun notifyWordCorrected(subtype: Subtype, typed: String, meant: String) {}
+
+    /**
      * Whether [removeSuggestion] would do anything for [candidate], so that the
      * UI only offers what works.
      */

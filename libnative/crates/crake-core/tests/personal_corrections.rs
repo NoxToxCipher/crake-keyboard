@@ -276,7 +276,9 @@ fn a_change_of_mind_is_never_a_typo() {
         for _ in 0..6 {
             e.record_personal_correction(typo, intended);
         }
-        assert_eq!(auto(&e, typo), None, "{typo} -> {intended}: {:?}", words(&e, typo, ""));
+        // "monday" still gets its capital; that is the same word.
+        let to = auto(&e, typo).filter(|w| !w.eq_ignore_ascii_case(typo));
+        assert_eq!(to, None, "{typo} -> {intended}: {:?}", words(&e, typo, ""));
     }
 }
 
@@ -336,4 +338,47 @@ fn a_forgotten_word_is_gone_and_a_shipped_one_goes_back_to_normal() {
     e2.import_learned(&e.export_learned()).expect("import");
     assert!(!e2.is_learned_word("crakey") && !e2.is_learned_word("beetle"));
     e.forget_word("neverseen");
+}
+
+#[test]
+fn a_word_of_their_own_is_as_real_as_a_shipped_one() {
+    // Erasing "marlu" for "marly" twice is a change of mind when "marlu" is
+    // a word they taught the keyboard. It may be offered, never applied.
+    let mut e = engine();
+    e.learn_word("marlu", 100);
+    for _ in 0..3 {
+        e.record_personal_correction("marlu", "marly");
+        e.record_personal_correction("vs", "us");
+        e.record_personal_correction("ta", "to");
+    }
+    for w in ["marlu", "vs", "ta"] {
+        assert_eq!(auto(&e, w), None, "{w}: {:?}", words(&e, w, ""));
+    }
+}
+
+#[test]
+fn forgetting_a_word_forgets_that_its_correction_was_refused() {
+    let mut e = engine();
+    assert_eq!(auto(&e, "teh").as_deref(), Some("the"));
+    for _ in 0..2 {
+        e.record_rejected_correction("teh", "the");
+    }
+    e.learn_word("teh", 100);
+    assert_eq!(auto(&e, "teh"), None);
+    assert!(e.is_learned_word("teh"), "ships as junk, so Forget is offered");
+    e.forget_word("teh");
+    assert_eq!(auto(&e, "teh").as_deref(), Some("the"), "{:?}", words(&e, "teh", ""));
+    // Forget would change nothing anyone can see here, so it is not offered.
+    e.learn_and_boost_word("because");
+    assert!(!e.is_learned_word("because"));
+}
+
+#[test]
+fn a_correction_that_only_changes_capitals_can_be_refused() {
+    let mut e = engine();
+    assert_eq!(auto(&e, "ssh").as_deref(), Some("SSH"));
+    for _ in 0..2 {
+        e.record_rejected_correction("ssh", "SSH");
+    }
+    assert_eq!(auto(&e, "ssh"), None);
 }

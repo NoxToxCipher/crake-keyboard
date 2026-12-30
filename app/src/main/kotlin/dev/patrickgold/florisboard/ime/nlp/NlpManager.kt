@@ -397,6 +397,12 @@ class NlpManager(context: Context) {
         return candidate
     }
 
+    /** The user erased [typed] and wrote [meant] in its place. */
+    fun learnCorrection(typed: String, meant: String) {
+        val subtype = subtypeManager.activeSubtype
+        scope.launch { getSuggestionProvider(subtype).notifyWordCorrected(subtype, typed, meant) }
+    }
+
     fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {
         scope.launch {
             val result = candidate.sourceProvider?.removeSuggestion(subtype, candidate) == true
