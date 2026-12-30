@@ -441,17 +441,16 @@ private fun EmojiKey(
     val base = remember(emojiSet, preferredSkinTone) { emojiSet.base(withSkinTone = preferredSkinTone) }
     val variations = remember(emojiSet, preferredSkinTone) { emojiSet.variations(withoutSkinTone = preferredSkinTone) }
     var showVariantsBox by remember { mutableStateOf(false) }
-    val isKaomoji = base.value.length > 2
+    val isKaomoji = remember(base) { isKaomoji(base.value) }
 
     SnyggBox(FlorisImeUi.MediaEmojiKey.elementName,
         modifier = Modifier
             .aspectRatio(if (isKaomoji) 2.6f else 1f)
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onPress = {
-                        inputFeedbackController.keyPress(TextKeyData.UNSPECIFIED)
-                    },
+                    // Not on the press: that is how a scroll starts as well.
                     onTap = {
+                        inputFeedbackController.keyPress(TextKeyData.UNSPECIFIED)
                         onEmojiInput(base)
                     },
                     onLongPress = {
@@ -679,3 +678,7 @@ fun EmojiText(
         maxLines = 1,
     )
 }
+
+/** Text faces like (^_^). Their length alone does not tell: a flag is four chars long, a family eleven. */
+internal fun isKaomoji(value: String): Boolean =
+    value.length > 2 && value.codePoints().noneMatch { it >= 0x1F000 || it == 0xFE0F || it == 0x20E3 }
