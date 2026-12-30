@@ -559,6 +559,8 @@ class NlpManager(context: Context) {
             }
         }
 
+        override fun canRemoveSuggestion(candidate: SuggestionCandidate) = candidate is ClipboardSuggestionCandidate
+
         override suspend fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {
             if (candidate is ClipboardSuggestionCandidate) {
                 lastClipboardItemId = candidate.clipboardItem.id

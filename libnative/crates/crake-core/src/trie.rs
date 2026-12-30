@@ -145,6 +145,26 @@ impl RadixTrie {
         current.word = Some(word.to_string());
     }
 
+    /// Takes a word out again. The bloom filter and `max_subtree_freq` are left
+    /// alone: both are allowed to err high, never low.
+    pub fn remove(&mut self, word: &str) -> bool {
+        let mut current = &mut self.root;
+        for ch in word.chars() {
+            match current.children.get_mut(&ch) {
+                Some(next) => current = next,
+                None => return false,
+            }
+        }
+        if !current.is_terminal {
+            return false;
+        }
+        current.is_terminal = false;
+        current.frequency = 0;
+        current.word = None;
+        self.size -= 1;
+        true
+    }
+
     pub fn contains(&self, word: &str) -> bool {
         // Fast negative check via Bloom filter
         if !self.bloom.may_contain(word) {

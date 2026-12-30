@@ -67,9 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.dictionary.DictionaryManager
-import dev.patrickgold.florisboard.ime.dictionary.UserDictionaryEntry
 import dev.patrickgold.florisboard.ime.nlp.ClipboardSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
+import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
 import dev.patrickgold.florisboard.ime.theme.FlorisImeUi
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.nlpManager
@@ -98,7 +98,9 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
 
     val displayMode by prefs.suggestion.displayMode.collectAsState()
     val candidates by nlpManager.activeCandidatesFlow.collectAsState()
-    var selectedCandidateForMenu by remember { mutableStateOf<SuggestionCandidate?>(null) }
+    // Keyed on the strip: once it shows other words the menu is about a word
+    // that is no longer there, and it used to stay and cover them.
+    var selectedCandidateForMenu by remember(candidates) { mutableStateOf<SuggestionCandidate?>(null) }
 
     Box(modifier = modifier.fillMaxSize()) {
         SnyggRow(
@@ -227,21 +229,15 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
                     }
 
                     // Add to Dictionary Action Pill
-                    Row(
+                    if (item is WordSuggestionCandidate && wordText.none { it.isWhitespace() }) Row(
                         modifier = Modifier
                             .background(Color(0x2510B981), RoundedCornerShape(6.dp))
                             .border(1.dp, Color(0x6010B981), RoundedCornerShape(6.dp))
                             .clickable {
                                 try {
-                                    val dictManager = DictionaryManager.default()
-                                    dictManager.florisUserDictionaryDao()?.insert(
-                                        UserDictionaryEntry(
-                                            id = 0L,
-                                            word = wordText,
-                                            freq = 250,
-                                            locale = subtypeManager.activeSubtype.primaryLocale.languageTag(),
-                                            shortcut = null,
-                                        )
+                                    DictionaryManager.default().addWord(
+                                        word = wordText,
+                                        locale = subtypeManager.activeSubtype.primaryLocale.languageTag(),
                                     )
                                 } catch (_: Throwable) {}
                                 selectedCandidateForMenu = null
@@ -263,8 +259,8 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
                         )
                     }
 
-                    // Delete / Forget Action Pill
-                    Row(
+                    // Forget Action Pill
+                    if (item.sourceProvider?.canRemoveSuggestion(item) == true) Row(
                         modifier = Modifier
                             .background(Color(0x25F43F5E), RoundedCornerShape(6.dp))
                             .border(1.dp, Color(0x60F43F5E), RoundedCornerShape(6.dp))
@@ -282,7 +278,7 @@ fun CandidatesRow(modifier: Modifier = Modifier) {
                             modifier = Modifier.padding(end = 2.dp).width(13.dp).height(13.dp),
                         )
                         Text(
-                            text = "Delete",
+                            text = "Forget",
                             color = Color(0xFFFB7185),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,

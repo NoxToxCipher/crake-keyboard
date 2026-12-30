@@ -538,9 +538,23 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         persistLearnedState()
     }
 
+    /** Only a word this keyboard learned from its user can be unlearned. */
+    override fun canRemoveSuggestion(candidate: SuggestionCandidate): Boolean =
+        candidate is WordSuggestionCandidate &&
+            FlorisNative.isLearnedWord(candidate.text.toString()) &&
+            !DictionaryManager.default().isSystemWord(candidate.text.toString())
+
     override suspend fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {
         flogDebug { "suggestion removal requested (${candidate.javaClass.simpleName})" }
-        return false
+        if (!canRemoveSuggestion(candidate)) return false
+        val word = candidate.text.toString()
+        // The personal dictionary first: it is copied into the engine again
+        // whenever it changes, and would bring the word straight back.
+        DictionaryManager.default().deleteWord(word)
+        syncUserVocabulary()
+        FlorisNative.forgetWord(word)
+        persistLearnedState()
+        return true
     }
 
     private fun findTokenBackwards(text: CharSequence, endIndex: Int): Pair<Int, Int> {

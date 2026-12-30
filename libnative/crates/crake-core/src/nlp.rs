@@ -1940,6 +1940,43 @@ impl NlpEngine {
         }
     }
 
+    /// Whether this keyboard learned `word` from its user, as opposed to
+    /// shipping with it.
+    pub fn is_learned_word(&self, word: &str) -> bool {
+        self.learned_words.contains_key(&word.trim().to_lowercase())
+    }
+
+    /// Unlearns a word: its boost, its pairs and every correction that leads
+    /// to or from it. A shipped word goes back to its shipped frequency; one
+    /// that only ever came from the user leaves the dictionary.
+    pub fn forget_word(&mut self, word: &str) {
+        let w = word.trim().to_lowercase();
+        if w.is_empty() {
+            return;
+        }
+        self.learned_words.remove(&w);
+        self.word_epochs.remove(&w);
+        self.session_recency.retain(|s| *s != w);
+        self.personal_bigrams.retain(|(a, b), _| *a != w && *b != w);
+        self.personal_corrections.remove(&w);
+        for targets in self.personal_corrections.values_mut() {
+            targets.remove(&w);
+        }
+        self.personal_corrections.retain(|_, targets| !targets.is_empty());
+        let core = crate::core_dict::CORE_DICTIONARY
+            .iter()
+            .filter(|&&(c, _)| c == w)
+            .map(|&(_, f)| f)
+            .max()
+            .unwrap_or(0);
+        match self.corpus_freq(&w).max(core) {
+            0 => {
+                self.trie.remove(&w);
+            }
+            shipped => self.trie.insert(&w, shipped),
+        }
+    }
+
     /// The ONLY door into the persisted learned set: at capacity a NEW word
     /// evicts the least-used entry (freq encodes use). Without this the map
     /// outgrew the persistence cap and serialize() truncated the

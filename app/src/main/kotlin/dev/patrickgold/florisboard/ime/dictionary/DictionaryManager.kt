@@ -142,6 +142,26 @@ class DictionaryManager private constructor(context: Context) {
         }
     }
 
+    /** Adds [word] to the keyboard's own dictionary, in effect from the next keystroke. */
+    fun addWord(word: String, locale: String) {
+        val dao = florisUserDictionaryDao() ?: return
+        if (dao.queryExact(word).any { it.shortcut.isNullOrEmpty() }) return
+        dao.insert(UserDictionaryEntry(id = 0L, word = word, freq = 250, locale = locale, shortcut = null))
+        warmUserDictionaryCache()
+    }
+
+    /** Takes [word] out of the keyboard's own dictionary, if it is there. Snippets stay. */
+    fun deleteWord(word: String) {
+        val dao = florisUserDictionaryDao() ?: return
+        val rows = dao.queryAll().filter { it.shortcut.isNullOrEmpty() && it.word.equals(word, ignoreCase = true) }
+        if (rows.isEmpty()) return
+        rows.forEach { dao.delete(it) }
+        warmUserDictionaryCache()
+    }
+
+    /** True when [word] comes from Android's dictionary, which is not ours to edit. */
+    fun isSystemWord(word: String): Boolean = systemVocabulary.any { it.first.equals(word, ignoreCase = true) }
+
     fun invalidateUserDictionaryCache() {
         warmUserDictionaryCache()
     }

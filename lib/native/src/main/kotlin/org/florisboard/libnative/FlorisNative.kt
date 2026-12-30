@@ -213,6 +213,19 @@ object FlorisNative {
         return nativeNlpRetroWordFix(prev, next).takeIf { it.isNotEmpty() }
     }
 
+    /** True when the user taught this word, so [forgetWord] has something to do. */
+    fun isLearnedWord(word: String): Boolean {
+        if (!isLoaded || word.isBlank()) return false
+        return nativeNlpIsLearnedWord(word)
+    }
+
+    /** Unlearns [word], its pairs and every correction leading to or from it. */
+    fun forgetWord(word: String) {
+        if (!isLoaded || word.isBlank()) return
+        invalidateLetterPredictionMemo()
+        nativeNlpForgetWord(word)
+    }
+
     fun isKnownWord(word: String): Boolean {
         if (!isLoaded || word.isBlank()) return false
         return nativeNlpIsKnownWord(word)
@@ -638,6 +651,10 @@ object FlorisNative {
     private external fun nativeNlpInsertWord(word: String, frequency: Int)
 
     private external fun nativeNlpIsKnownWord(word: String): Boolean
+
+    private external fun nativeNlpIsLearnedWord(word: String): Boolean
+
+    private external fun nativeNlpForgetWord(word: String)
 
     private external fun nativeNlpRetroWordFix(prev: String, next: String): String
 

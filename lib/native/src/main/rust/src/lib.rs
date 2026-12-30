@@ -52,6 +52,37 @@ pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpIsKn
     }
 }
 
+/// Whether the user taught this word, so the strip only offers to delete what
+/// it can delete. See crake_core::NlpEngine::is_learned_word.
+#[no_mangle]
+pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpIsLearnedWord(
+    mut env: JNIEnv,
+    _class: JClass,
+    word: JString,
+) -> jboolean {
+    let Ok(w) = env.get_string(&word) else {
+        return 0;
+    };
+    match NLP_ENGINE.read() {
+        Ok(engine) => engine.is_learned_word(w.to_str().unwrap_or("")) as jboolean,
+        Err(_) => 0,
+    }
+}
+
+/// Unlearns a word. See crake_core::NlpEngine::forget_word.
+#[no_mangle]
+pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpForgetWord(
+    mut env: JNIEnv,
+    _class: JClass,
+    word: JString,
+) {
+    if let Ok(w) = env.get_string(&word) {
+        if let Ok(mut engine) = NLP_ENGINE.write() {
+            engine.forget_word(w.to_str().unwrap_or(""));
+        }
+    }
+}
+
 /// The word `prev` should have been, judged by the word typed after it;
 /// empty string when the follower settles nothing. "its" and "it's" are
 /// indistinguishable at the moment they are typed, so this is asked once

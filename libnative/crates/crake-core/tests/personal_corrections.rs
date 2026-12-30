@@ -309,3 +309,31 @@ fn a_blob_that_already_holds_a_change_of_mind_heals_on_import() {
     // a real habit in the same blob survives
     assert_eq!(auto(&e, "beither").as_deref(), Some("brother"));
 }
+
+#[test]
+fn a_forgotten_word_is_gone_and_a_shipped_one_goes_back_to_normal() {
+    let mut e = engine();
+    // learned from nothing: disappears, with its pairs and its corrections
+    e.learn_word("wild.exampleaccount", 150);
+    e.learn_word("crakey", 150);
+    e.record_personal_bigram("the", "crakey");
+    e.record_personal_correction("crakwy", "crakey");
+    assert!(e.is_learned_word("Crakey") && e.trie.contains("crakey"));
+    e.forget_word("Crakey");
+    e.forget_word("wild.exampleaccount");
+    assert!(!e.is_learned_word("crakey") && !e.trie.contains("crakey") && !e.trie.contains("wild.exampleaccount"));
+    assert!(e.personal_correction_with_count("crakwy").is_none());
+    assert_eq!(e.bigram_pair_score("the", "crakey"), 0);
+    assert!(!words(&e, "crak", "").iter().any(|w| w.starts_with("crakey")), "{:?}", words(&e, "crak", ""));
+    // shipped: stays a word, loses only the boost
+    let shipped = e.corpus_freq("beetle");
+    e.learn_and_boost_word("beetle");
+    assert!(e.trie.get_frequency("beetle").unwrap() > shipped);
+    e.forget_word("beetle");
+    assert_eq!(e.trie.get_frequency("beetle"), Some(shipped));
+    // forgetting survives a restart
+    let mut e2 = engine();
+    e2.import_learned(&e.export_learned()).expect("import");
+    assert!(!e2.is_learned_word("crakey") && !e2.is_learned_word("beetle"));
+    e.forget_word("neverseen");
+}

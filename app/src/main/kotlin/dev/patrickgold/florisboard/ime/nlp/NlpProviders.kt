@@ -165,6 +165,12 @@ interface SuggestionProvider : NlpProvider {
     ) {}
 
     /**
+     * Whether [removeSuggestion] would do anything for [candidate], so that the
+     * UI only offers what works.
+     */
+    fun canRemoveSuggestion(candidate: SuggestionCandidate): Boolean = false
+
+    /**
      * Called if the user requests to prevent a certain suggested word from showing again. It is up to the actual
      * implementation to adhere to this user request, this removal is not enforced nor monitored by the NLP manager.
      *
