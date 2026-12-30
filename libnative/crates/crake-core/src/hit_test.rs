@@ -63,8 +63,38 @@ pub struct ProbabilisticHit {
 pub struct HitTester {
     keys: Vec<KeyRect>,
     chars: Vec<char>,
+    /// Where a finger aims on each key: see [`aim_centres`].
+    aim_x: Vec<f32>,
     generation: u32,
     offsets: std::collections::HashMap<char, (f32, f32)>,
+}
+
+/// The horizontal centre of each key AS DRAWN. The touch boxes of A and L run
+/// on to the screen edge, half a key past what is painted, so the middle of
+/// the box is a quarter key outside the letter. Measured from there a perfect
+/// tap on A looked "10dp too far right", the learned offset pulled A into S
+/// (and L into K), and his own recording has about 15 S presses typed as A
+/// (field data 2026-09, found 2026-12-30).
+fn aim_centres(keys: &[KeyRect], chars: &[char]) -> Vec<f32> {
+    let is_letter = |i: usize| chars.get(i).is_some_and(|c| c.is_alphabetic());
+    let mut widths: Vec<f32> = keys
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| is_letter(i))
+        .map(|(_, k)| k.right - k.left)
+        .collect();
+    widths.sort_by(f32::total_cmp);
+    let pitch = widths.get(widths.len() / 2).copied().unwrap_or(0.0);
+    keys.iter()
+        .enumerate()
+        .map(|(i, k)| {
+            if is_letter(i) && k.right - k.left > pitch * 1.2 {
+                if k.left <= 0.0 { k.right - pitch * 0.5 } else { k.left + pitch * 0.5 }
+            } else {
+                (k.left + k.right) * 0.5
+            }
+        })
+        .collect()
 }
 
 impl HitTester {
@@ -96,6 +126,7 @@ impl HitTester {
         } else {
             Vec::new()
         };
+        self.aim_x = aim_centres(&self.keys, &self.chars);
         self.generation = self.generation.wrapping_add(1);
         Some(self.generation)
     }
@@ -110,7 +141,7 @@ impl HitTester {
         if !ch.is_alphabetic() {
             return;
         }
-        let cx = (rect.left + rect.right) * 0.5;
+        let cx = self.aim_x[index];
         let cy = (rect.top + rect.bottom) * 0.5;
         let max_dx = (rect.right - rect.left) * OFFSET_CLAMP_FRACTION;
         let max_dy = (rect.bottom - rect.top) * OFFSET_CLAMP_FRACTION;
@@ -243,7 +274,7 @@ impl HitTester {
                 (0.0, 0.0)
             };
 
-            let cx = (rect.left + rect.right) * 0.5 + off_x;
+            let cx = self.aim_x[idx] + off_x;
             let cy = (rect.top + rect.bottom) * 0.5 + off_y;
             let width = (rect.right - rect.left).max(1.0);
             let height = (rect.bottom - rect.top).max(1.0);
@@ -305,7 +336,7 @@ impl HitTester {
                 (0.0, 0.0)
             };
 
-            let cx = (rect.left + rect.right) * 0.5 + off_x;
+            let cx = self.aim_x[idx] + off_x;
             let cy = (rect.top + rect.bottom) * 0.5 + off_y;
             let width = (rect.right - rect.left).max(1.0);
             let height = (rect.bottom - rect.top).max(1.0);

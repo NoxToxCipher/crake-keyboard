@@ -29,6 +29,12 @@ private val LETTER_FREQUENCY_PRIORS = mapOf(
     'p' to 0.98f, 'b' to 0.99f, 'v' to 0.99f, 'k' to 0.99f, 'j' to 1.05f, 'x' to 1.05f, 'q' to 1.06f, 'z' to 1.06f
 )
 
+/**
+ * How far, in key widths, an expected next letter may reach past its own key:
+ * about 6dp. Measured 2026-12-30 against 4, 8 and no limit.
+ */
+private const val EXPECTED_LETTER_PULL = 0.17f
+
 class TextKeyboard(
     val arrangement: Array<Array<TextKey>>,
     override val mode: KeyboardMode,
@@ -204,10 +210,15 @@ class TextKeyboard(
                         val isHighProbability = predictedNextLetters.contains(charCode)
 
                         // Bayesian probability distance weighting:
-                        // High-probability next letters get a 40% distance reduction bonus combined with language letter-frequency priors
+                        // an expected next letter is pulled closer, but by a fixed amount at most. A plain share
+                        // of the distance has no limit, and let it win taps that landed on another key.
                         val priorFactor = LETTER_FREQUENCY_PRIORS[charCode] ?: 1.0f
-                        val probFactor = if (isHighProbability) 0.60f else 1.0f
-                        val weightedDist = dist * probFactor * priorFactor
+                        val pull = if (isHighProbability) {
+                            (dist * 0.40f).coerceAtMost(key.visibleBounds.width * EXPECTED_LETTER_PULL)
+                        } else {
+                            0f
+                        }
+                        val weightedDist = dist * priorFactor - pull
 
                         if (weightedDist < minWeightedDist) {
                             minWeightedDist = weightedDist
