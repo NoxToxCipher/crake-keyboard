@@ -85,7 +85,7 @@ import org.florisboard.lib.android.systemService
 import org.florisboard.lib.kotlin.collectIn
 import org.florisboard.lib.kotlin.collectLatestIn
 
-private val DoubleSpacePeriodMatcher = """([^.!?\s]\s)""".toRegex()
+private val DoubleSpacePeriodMatcher = """([^.!?,;:\s]\s)""".toRegex()
 // Characters that mark the token before the cursor as a URL, email address,
 // handle, path, code or compound rather than a word (hunt 2026-09-18,
 // finding 18). See KeyboardManager.terminatorAutoCommitCandidate.
@@ -394,7 +394,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             else -> {
                 editorInstance.commitCompletion(candidate, isAutoCommit = isAutoCommit)
                 if (withSpace) {
-                    editorInstance.commitText(" ")
+                    editorInstance.commitAutoSpace()
                 }
             }
         }
@@ -733,6 +733,12 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * enabled by the user.
      */
     private fun handleSpace(data: KeyData) {
+        // "ok." and "{tomorrow}" bring their own space. The one the person
+        // types out of habit is that space, not a second one.
+        if (editorInstance.consumeAutoSpace()) {
+            returnToCharactersAfterSpace()
+            return
+        }
         val candidate = terminatorAutoCommitCandidate()
         if (candidate != null) {
             commitCandidate(candidate, isAutoCommit = true)
@@ -762,16 +768,7 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
                 )
             }
         }
-        if (prefs.keyboard.spaceBarSwitchesToCharacters.get()) {
-            when (activeState.keyboardMode) {
-                KeyboardMode.NUMERIC_ADVANCED,
-                KeyboardMode.SYMBOLS,
-                KeyboardMode.SYMBOLS2 -> {
-                    activeState.keyboardMode = KeyboardMode.CHARACTERS
-                }
-                else -> { /* Do nothing */ }
-            }
-        }
+        returnToCharactersAfterSpace()
         if (prefs.correction.doubleSpacePeriod.get()) {
             // BB10 Double-Tap Space Cadence (550ms window with auto-punctuation suppression)
             if (inputEventDispatcher.isConsecutiveUp(data, customTimeoutMs = 550L)) {
@@ -792,6 +789,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         // The word just finished can settle the one before it: "its"
         // shows itself to have been "it is" only when the next word lands.
         editorInstance.applyRetroWordFix()
+    }
+
+    private fun returnToCharactersAfterSpace() {
+        if (!prefs.keyboard.spaceBarSwitchesToCharacters.get()) return
+        when (activeState.keyboardMode) {
+            KeyboardMode.NUMERIC_ADVANCED,
+            KeyboardMode.SYMBOLS,
+            KeyboardMode.SYMBOLS2 -> activeState.keyboardMode = KeyboardMode.CHARACTERS
+            else -> { /* Do nothing */ }
+        }
     }
 
     /**

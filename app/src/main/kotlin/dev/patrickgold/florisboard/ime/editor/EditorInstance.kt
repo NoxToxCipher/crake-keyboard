@@ -91,6 +91,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     override fun handleStartInputView(editorInfo: FlorisEditorInfo, isRestart: Boolean) {
         tokenRewindTracker.reset()
         autocorrectUndo.reset()
+        autoSpace.setInactive()
         if (!prefs.correction.rememberCapsLockState.get()) {
             activeState.inputShiftState = InputShiftState.UNSHIFTED
         }
@@ -154,7 +155,6 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     }
 
     override fun handleSelectionUpdate(oldSelection: EditorRange, newSelection: EditorRange, composing: EditorRange) {
-        autoSpace.setInactiveFromUpdate()
         phantomSpace.setInactiveFromUpdate()
         if (massSelection.isActive) {
             super.handleMassSelectionUpdate(newSelection, composing)
@@ -228,23 +228,24 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         if (isApostrophe) return false
 
         val content = activeContent
-        val currentWord = content.currentWordText
-        if (currentWord.contains('@') || currentWord.contains("http") || currentWord.contains("www") || currentWord.startsWith(".") || currentWord.startsWith("/")) {
-            return false
-        }
-
-        val punctuationRule = nlpManager.getActivePunctuationRule()
-        val textBefore = content.getTextBeforeCursor(3).let { textBefore ->
-            if (autoSpace.isActive && textBefore.isNotEmpty() && textBefore.last() == ' ') {
-                textBefore.dropLast(1)
-            } else {
-                textBefore
-            }
-        }
-        return textBefore.isNotEmpty() && !textBefore.last().isWhitespace() &&
-            content.currentWordText.all { !it.isDigit() } &&
-            punctuationRule.symbolsPrecedingAutoSpace.contains(text.first())
+        val before = content.textBeforeSelection
+        return wantsSpaceAfter(
+            mark = text.first(),
+            before = if (autoSpace.isActive(content)) before.dropLast(1) else before,
+            marks = nlpManager.getActivePunctuationRule().symbolsPrecedingAutoSpace,
+        )
     }
+
+    /** Types a space on the keyboard's own account, such as the one after a tapped suggestion. */
+    fun commitAutoSpace(): Boolean = commitText(SPACE).also { markAutoSpace() }
+
+    /**
+     * Whether the space bar should do nothing, because the space it would type
+     * is already there. Says yes once; the next press types a second space.
+     */
+    fun consumeAutoSpace(): Boolean = autoSpace.isActive(activeContent).also { autoSpace.setInactive() }
+
+    private fun markAutoSpace() = autoSpace.setActive(activeContent.selection.end)
 
     override fun commitChar(char: String): Boolean {
         autocorrectUndo.disarm()
@@ -273,28 +274,22 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
                 !activeInfo.isRawInputEditor &&
                 // ... and not when there is already a space to the right
                 !activeContent.textAfterSelection.startsWith(' ')
-            if (shouldAutoSpaceAfter) {
-                autoSpace.setActive()
-            } else {
-                autoSpace.setInactive()
-            }
+            autoSpace.setInactive()
             phantomSpace.setInactive()
             return super.commitChar(
                 char = char,
                 deletePreviousSpace = isDeletePreviousSpace,
                 insertSpaceBeforeChar = false,
                 insertSpaceAfterChar = shouldAutoSpaceAfter,
-            )
+            ).also { if (shouldAutoSpaceAfter) markAutoSpace() }
         }
 
         val isInsertAutoSpaceBeforeChar = shouldInsertAutoSpaceBefore(char)
         val isInsertAutoSpaceAfterChar = shouldInsertAutoSpaceAfter(char)
-        val isDeletePreviousSpace = isInsertAutoSpaceAfterChar && autoSpace.isActive
-        if (isInsertAutoSpaceAfterChar) {
-            autoSpace.setActive()
-        } else {
-            autoSpace.setInactive()
-        }
+        // "tomorrow " + "." closes up, whoever's idea the space after it is.
+        val closesUp = char.singleOrNull()?.let { it in ".,?!)]}" || it == '"' && !quoteOpens(textBefore) } == true
+        val isDeletePreviousSpace = (isInsertAutoSpaceAfterChar || closesUp) && autoSpace.isActive(activeContent)
+        autoSpace.setInactive()
         val isPhantomSpaceActive = phantomSpace.determine(char)
         phantomSpace.setInactive()
 
@@ -307,7 +302,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             deletePreviousSpace = isDeletePreviousSpace,
             insertSpaceBeforeChar = isInsertAutoSpaceBeforeChar || isPhantomSpaceActive,
             insertSpaceAfterChar = isInsertAutoSpaceAfterChar,
-        )
+        ).also { if (isInsertAutoSpaceAfterChar) markAutoSpace() }
     }
 
     /**
@@ -912,32 +907,24 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
              (punctuationRule.symbolsFollowingPhantomSpace.contains(text[0]) || text[0].isLetterOrDigit())
     }
 
+    /**
+     * The space the keyboard put in by itself, known by where it ends. It used
+     * to be a flag that lived for one cursor update, and a tapped suggestion
+     * or a corrected word causes two or three.
+     */
     class AutoSpaceState {
-        companion object {
-            private const val F_IS_ACTIVE = 0x1
-            private const val F_STAY_ACTIVE_NEXT_UPDATE = 0x4
-        }
+        private var end = -1
 
-        private val state = AtomicInteger(0)
+        fun isActive(content: EditorContent): Boolean =
+            end >= 0 && content.selection.isCursorMode && content.selection.start == end &&
+                content.textBeforeSelection.endsWith(' ')
 
-        val isActive: Boolean
-            get() = state.get() and F_IS_ACTIVE != 0
-
-        val isInactive: Boolean
-            get() = !isActive
-
-        fun setActive(stayActiveNextUpdate: Boolean = true) {
-            state.set(F_IS_ACTIVE or (if (stayActiveNextUpdate) F_STAY_ACTIVE_NEXT_UPDATE else 0))
+        fun setActive(end: Int) {
+            this.end = end
         }
 
         fun setInactive() {
-            state.set(0)
-        }
-
-        fun setInactiveFromUpdate() {
-            state.updateAndGet { state ->
-                if ((state and F_STAY_ACTIVE_NEXT_UPDATE) != 0) (state and F_STAY_ACTIVE_NEXT_UPDATE.inv()) else 0
-            }
+            end = -1
         }
     }
 

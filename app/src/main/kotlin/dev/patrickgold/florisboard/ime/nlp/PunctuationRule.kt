@@ -30,7 +30,7 @@ import kotlinx.serialization.Serializable
  *     {
  *       "id": "default",
  *       "label": "Default",
- *       "symbolsPrecedingAutoSpace": ".,?‽!\"&%)]}»",
+ *       "symbolsPrecedingAutoSpace": ".,?‽!\"%)]}»",
  *       "symbolsFollowingAutoSpace": "",
  *       "symbolsPrecedingPhantomSpace": ".,;:?‽!&%)]}»©®™",
  *       "symbolsFollowingPhantomSpace": "¿⸘¡([{",
