@@ -28,9 +28,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -400,6 +402,39 @@ fun CrakeNotePeek(content: @Composable () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                // The pull from the left edge that opens the note. It sits on
+                // the parent, so a tap or a scroll that starts at the edge
+                // reaches the settings first: as a strip on top of them it
+                // swallowed both (2026-12-31). It must stay composed while
+                // the note moves, or the first pixel of a pull cancels it
+                // (M366, 2026-09-13), and it comes before graphicsLayer so
+                // positions do not slide along with the page.
+                .pointerInput(openPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (isInteracting || down.position.x > edgePx) return@awaitEachGesture
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                            change.consume()
+                        } ?: return@awaitEachGesture
+                        val isFinished = horizontalDrag(start.id) { change ->
+                            val dx = change.positionChange().x
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val newX = (offsetX.value + dx).coerceIn(closedPx, openPx)
+                            scope.launch { offsetX.snapTo(newX) }
+                        }
+                        val vx = if (isFinished) velocityTracker.calculateVelocity().x else 0f
+                        val target = when {
+                            vx > 350f -> openPx
+                            vx < -350f -> closedPx
+                            offsetX.value > openPx * 0.35f -> openPx
+                            else -> closedPx
+                        }
+                        animateTo(target, vx)
+                    }
+                }
                 .graphicsLayer {
                     translationX = offsetX.value
                     val progress = (offsetX.value / openPx).coerceIn(0f, 1f)
@@ -478,49 +513,6 @@ fun CrakeNotePeek(content: @Composable () -> Unit) {
                         }
                 )
             }
-            // The left-edge grab strip is ALWAYS composed. It used to live in
-            // the else-branch of `isInteracting`, which removed its pointer
-            // node the moment the first pixel of pull moved the pad past
-            // 1px — cancelling the very gesture that opened it, so the pad
-            // nudged and stuck (M366 regression, audit 2026-09-13). Zero
-            // width while open keeps it out of the overlay's way; the
-            // in-flight drag keeps its events because Compose routes them to
-            // the node hit at the down.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .width(if (isInteracting) 0.dp else edgeWidth)
-                    .pointerInput(openPx) {
-                            var velocityTracker = VelocityTracker()
-                            detectHorizontalDragGestures(
-                                onDragStart = { offset ->
-                                    velocityTracker = VelocityTracker()
-                                    velocityTracker.addPosition(0L, offset)
-                                },
-                                onDragEnd = {
-                                    val vx = velocityTracker.calculateVelocity().x
-                                    val target = when {
-                                        vx > 350f -> openPx
-                                        vx < -350f -> closedPx
-                                        offsetX.value > openPx * 0.35f -> openPx
-                                        else -> closedPx
-                                    }
-                                    animateTo(target, vx)
-                                },
-                                onDragCancel = {
-                                    val target = if (offsetX.value > openPx * 0.35f) openPx else closedPx
-                                    animateTo(target)
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val newX = (offsetX.value + dragAmount).coerceIn(closedPx, openPx)
-                                    scope.launch { offsetX.snapTo(newX) }
-                                }
-                            )
-                        }
-            )
         }
 
         if (showPin) {
