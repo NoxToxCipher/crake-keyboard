@@ -527,19 +527,6 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         }
     }
 
-    private fun revertPreviouslyAcceptedCandidate() {
-        editorInstance.phantomSpace.candidateForRevert?.let { candidateForRevert ->
-            candidateForRevert.sourceProvider?.let { sourceProvider ->
-                scope.launch {
-                    sourceProvider.notifySuggestionReverted(
-                        subtype = subtypeManager.activeSubtype,
-                        candidate = candidateForRevert,
-                    )
-                }
-            }
-        }
-    }
-
     /**
      * Handles a [KeyCode.DELETE] event.
      */
@@ -552,38 +539,13 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             it.isManualSelectionModeStart = false
             it.isManualSelectionModeEnd = false
         }
-        // Capture before surgery: revertPreviousCommit clears phantom state.
-        val revertCandidate = editorInstance.phantomSpace.candidateForRevert
-        revertPreviouslyAcceptedCandidate()
-        // One CHARACTER backspace right after a candidate commit restores
-        // the user's own typed text instead of eating the correction one
-        // letter at a time. A word-unit delete means "get rid of it" and
-        // deletes as before.
-        if (unit == OperationUnit.CHARACTERS) {
-            val original = editorInstance.revertPreviousCommit()
-            if (original != null) {
-                dev.patrickgold.florisboard.ime.nlp.FlightRecorderManager.logManualRevertOrRetype(
-                    deletedWord = revertCandidate?.text?.toString() ?: "[AUTOCORRECT]",
-                    retypedWord = original,
-                    contextBefore = editorInstance.activeContent.textBeforeSelection,
-                    keyVariation = activeState.keyVariation,
-                    packageName = editorInstance.activeInfo.packageName,
-                )
-                // A performed revert is the strongest "that correction was
-                // wrong" signal — let the provider learn the user's word.
-                // Never in incognito.
-                if (!activeState.isIncognitoMode && revertCandidate?.sourceProvider != null) {
-                    scope.launch {
-                        revertCandidate.sourceProvider?.notifyCommitReverted(
-                            subtype = subtypeManager.activeSubtype,
-                            originalText = original,
-                            candidate = revertCandidate,
-                        )
-                    }
-                }
-                return
-            }
-        }
+        // One CHARACTER backspace right after an auto-correction puts back
+        // what was typed instead of eating the correction one letter at a
+        // time. A word-unit delete means "get rid of it" and deletes as
+        // before. Nothing is learned yet: that waits until the person keeps
+        // the word (terminatorAutoCommitCandidate), because a stray backspace
+        // must not teach the keyboard a typo.
+        if (unit == OperationUnit.CHARACTERS && editorInstance.takeBackAutocorrect()) return
         // Recorder-only; auto-repeats at key-repeat rate. Guard before building
         // the two 256-char activeContent substrings (see commitCandidate).
         if (prefs.devtools.flightRecorderEnabled.get()) {
@@ -607,7 +569,6 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             it.isManualSelectionModeStart = false
             it.isManualSelectionModeEnd = false
         }
-        revertPreviouslyAcceptedCandidate()
         editorInstance.deleteForwards(unit)
     }
 
@@ -713,6 +674,20 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
      * word-internal and stay allowed.
      */
     private fun terminatorAutoCommitCandidate(): SuggestionCandidate? {
+        // The person took this very correction back and is ending the word
+        // again: they mean it.
+        editorInstance.keptWordBeforeCursor()?.let { kept ->
+            if (!activeState.isIncognitoMode) {
+                scope.launch {
+                    kept.candidate.sourceProvider?.notifyCommitReverted(
+                        subtype = subtypeManager.activeSubtype,
+                        originalText = kept.original.trim(),
+                        candidate = kept.candidate,
+                    )
+                }
+            }
+            return null
+        }
         // Never in a URI, email or (visible) password field: "corect horse"
         // must stay the passphrase typed (review 2026-09-18).
         if (activeState.keyVariation == KeyVariation.URI ||

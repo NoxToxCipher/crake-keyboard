@@ -84,11 +84,13 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     val phantomSpace = PhantomSpaceState()
     val massSelection = MassSelectionState()
     val tokenRewindTracker = TokenRewindTracker()
+    private val autocorrectUndo = AutocorrectUndo()
 
     private fun currentInputConnection() = FlorisImeService.currentInputConnection()
 
     override fun handleStartInputView(editorInfo: FlorisEditorInfo, isRestart: Boolean) {
         tokenRewindTracker.reset()
+        autocorrectUndo.reset()
         if (!prefs.correction.rememberCapsLockState.get()) {
             activeState.inputShiftState = InputShiftState.UNSHIFTED
         }
@@ -184,6 +186,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      * @return True on success or if the selection is already at specified position, false otherwise.
      */
     fun setSelection(start: Int, end: Int): Boolean {
+        autocorrectUndo.disarm()
         autoSpace.setInactive()
         phantomSpace.setInactive()
         val selection = EditorRange.normalized(start, end)
@@ -244,6 +247,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     }
 
     override fun commitChar(char: String): Boolean {
+        autocorrectUndo.disarm()
         val isApostrophe = char.length == 1 && (char[0] == '\'' || char[0] == '’' || char[0] == '‘' || char[0] == '´' || char[0] == '`')
         if (isApostrophe) {
             // Contraction & quote apostrophes must never trigger auto-spacing or phantom spaces
@@ -294,19 +298,8 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         val isPhantomSpaceActive = phantomSpace.determine(char)
         phantomSpace.setInactive()
 
-        tokenRewindTracker.onCharacterTyped(char)
         if (char == " " || char == "\n" || char == "." || char == "!" || char == "?" || char == ",") {
-            val tokenBefore = textBeforeTrimmed.takeLastWhile { !it.isWhitespace() }
-            if (tokenBefore.isNotEmpty()) {
-                tokenRewindTracker.onTokenCommitted(
-                    token = tokenBefore,
-                    isRawTyping = true,
-                    keyVariation = activeState.keyVariation,
-                    packageName = activeInfo.packageName,
-                    // Incognito learns nothing, corrections included.
-                    learnAsCorrection = !activeState.isIncognitoMode,
-                )
-            }
+            reportTypedToken()
         }
 
         return super.commitChar(
@@ -330,6 +323,9 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      * @return True on success, false if an error occurred or the input connection is invalid.
      */
     override fun commitText(text: String): Boolean {
+        // The space bar comes through here and not through commitChar.
+        if (text == " ") reportTypedToken()
+        autocorrectUndo.onTextCommitted(text, activeContent.selection.start)
         val isPhantomSpaceActive = phantomSpace.determine(text)
         autoSpace.setInactive()
         phantomSpace.setInactive()
@@ -338,6 +334,34 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         } else {
             super.commitText(text)
         }
+    }
+
+    /** Tells the tracker about the word that ends at the cursor. */
+    private fun reportTypedToken() {
+        val content = activeContent
+        if (content.selection.isNotValid) return
+        val before = content.textBeforeSelection
+        val body = before.trimEnd()
+        val token = body.takeLastWhile { !it.isWhitespace() }
+        if (token.isEmpty()) return
+        tokenRewindTracker.onTokenCommitted(
+            token = token,
+            start = content.selection.start - (before.length - body.length) - token.length,
+            isRawTyping = true,
+            keyVariation = activeState.keyVariation,
+            packageName = activeInfo.packageName,
+            // Incognito learns nothing, corrections included.
+            learnAsCorrection = !activeState.isIncognitoMode,
+        )
+    }
+
+    /**
+     * At the end of a word: the word the person took back from autocorrect and
+     * is now keeping, if that is what stands before the cursor.
+     */
+    fun keptWordBeforeCursor(): AutocorrectUndo.Change? {
+        val content = activeContent
+        return autocorrectUndo.keptWord(content.selection.start, content.textBeforeSelection)
     }
 
     /**
@@ -378,6 +402,12 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             !judgedSpan.isNullOrEmpty() && wholeRun.endsWith(judgedSpan) -> judgedSpan
             else -> wholeRun
         }
+        // They took the engine's word back and picked another for the same
+        // slip: that is the correction worth learning.
+        if (!isAutoCommit && !activeState.isIncognitoMode) {
+            keptWordBeforeCursor()?.let { FlorisNative.recordPersonalCorrection(it.original.trim(), text) }
+        }
+        val start = content.selection.start - tokenBeforeCursor.length
         if (tokenBeforeCursor.isNotEmpty()) {
             runBlocking {
                 deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = tokenBeforeCursor.length)
@@ -388,14 +418,10 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
 
         val isPhantomSpaceActive = phantomSpace.determine(text)
         val committed = if (isPhantomSpaceActive) "$SPACE$text" else text
-        phantomSpace.setActive(
-            showComposingRegion = false,
-            candidate = candidate,
-            originalText = tokenBeforeCursor,
-            committedText = committed,
-        )
+        phantomSpace.setActive(showComposingRegion = false)
         tokenRewindTracker.onTokenCommitted(
             token = text,
+            start = if (isPhantomSpaceActive) start + 1 else start,
             isRawTyping = false,
             keyVariation = activeState.keyVariation,
             packageName = activeInfo.packageName,
@@ -406,49 +432,49 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         )
         return super.commitText(committed).also {
             updateLastCommitPosition()
+            if (isAutoCommit && tokenBeforeCursor.isNotEmpty()) {
+                autocorrectUndo.arm(
+                    original = if (isPhantomSpaceActive) "$SPACE$tokenBeforeCursor" else tokenBeforeCursor,
+                    committed = committed,
+                    cursor = activeContent.selection.start,
+                    candidate = candidate,
+                )
+            } else {
+                autocorrectUndo.disarm()
+            }
         }
     }
 
     /**
-     * One backspace immediately after a candidate commit restores what the
-     * user actually typed ("an" -> auto-committed "am" -> backspace -> "an"
-     * again). Returns true when a revert was performed; the caller must
-     * then skip its normal delete. Returns the restored original text, or
-     * null when no revert applied. The revert window is the phantom-space
-     * candidate lifecycle — any other input clears it.
+     * One backspace immediately after an auto-correction puts back what the
+     * person typed, without the space, ready to be left alone or changed
+     * ("galah" -> "gala " -> backspace -> "galah"). Returns true when it did;
+     * the caller must then skip its normal delete.
      */
-    fun revertPreviousCommit(): String? {
-        if (activeInfo.isRawInputEditor) return null
-        val original = phantomSpace.textForRevert ?: return null
-        val committed = phantomSpace.committedForRevert ?: return null
-        if (original.isEmpty() || committed.isEmpty()) return null
-        // The committed text must still sit before the cursor, or the field
-        // changed under us and blind surgery would corrupt it. The space
-        // that TRIGGERED the auto-commit lands after the word (candidate
-        // commit, then commitChar), so tolerate exactly one trailing space
-        // and take it back out with the correction.
-        val tail = activeContent.textBeforeSelection
-        val extra = when {
-            tail.endsWith(committed) -> 0
-            tail.endsWith("$committed ") -> 1
-            else -> return null
-        }
+    fun takeBackAutocorrect(): Boolean {
+        if (activeInfo.isRawInputEditor) return false
+        val content = activeContent
+        if (content.selection.isSelectionMode) return false
+        val tail = content.textBeforeSelection
+        val change = autocorrectUndo.takeBack(content.selection.start, tail) ?: return false
+        autoSpace.setInactive()
         phantomSpace.setInactive()
+        tokenRewindTracker.onTextDeleted(change.start, change.cursor, textBefore = tail)
         runBlocking {
             deleteAroundCursor(
                 OperationUnit.CHARACTERS,
                 OperationScope.BEFORE_CURSOR,
-                n = committed.length + extra,
+                n = change.committed.length,
             )
         }
         dev.patrickgold.florisboard.ime.nlp.FlightRecorderManager.logManualRevertOrRetype(
-            deletedWord = committed,
-            retypedWord = original,
+            deletedWord = change.committed.trim(),
+            retypedWord = change.original.trim(),
             contextBefore = tail,
             keyVariation = activeState.keyVariation,
             packageName = activeInfo.packageName,
         )
-        return if (super.commitText(original)) original else null
+        return super.commitText(change.original)
     }
 
     /**
@@ -495,11 +521,13 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = span)
         }
         super.commitText("$fixed $next ")
+        autocorrectUndo.onTextBeforeShifted(fixed.length - prev.length)
         updateLastCommitPosition()
     }
 
     fun commitFlickPrediction(text: String): Boolean {
         if (text.isEmpty() || activeInfo.isRawInputEditor) return false
+        autocorrectUndo.disarm()
         val content = activeContent
         val wordPrefix = if (content.composing.isValid) {
             content.composingText
@@ -515,6 +543,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         phantomSpace.setActive(showComposingRegion = false)
         tokenRewindTracker.onTokenCommitted(
             token = text,
+            start = content.selection.start - wordPrefix.length,
             isRawTyping = false,
             keyVariation = activeState.keyVariation,
             packageName = activeInfo.packageName,
@@ -531,10 +560,12 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
 
     fun commitGesture(text: String): Boolean {
         if (text.isEmpty() || activeInfo.isRawInputEditor) return false
+        autocorrectUndo.disarm()
         val isPhantomSpaceActive = phantomSpace.determine(text, forceActive = true)
         phantomSpace.setActive(showComposingRegion = true)
         tokenRewindTracker.onTokenCommitted(
             token = text,
+            start = activeContent.selection.start + if (isPhantomSpaceActive) 1 else 0,
             isRawTyping = false,
             keyVariation = activeState.keyVariation,
             packageName = activeInfo.packageName,
@@ -603,9 +634,22 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
                 return deleteBackwards(OperationUnit.WORDS)
             }
         }
+        autocorrectUndo.disarm()
         autoSpace.setInactive()
         phantomSpace.setInactive()
-        tokenRewindTracker.onCharacterDeleted(content.textBeforeSelection)
+        if (content.selection.isValid) {
+            val before = content.textBeforeSelection
+            val cursor = content.selection.start
+            tokenRewindTracker.onTextDeleted(
+                reached = when {
+                    content.selection.isSelectionMode -> cursor
+                    unit == OperationUnit.WORDS -> cursor - (before.length - before.trimEnd().dropLastWhile { !it.isWhitespace() }.length)
+                    else -> cursor - 1
+                },
+                cursor = content.selection.end,
+                textBefore = before + content.selectedText,
+            )
+        }
         return if (content.selection.isSelectionMode) {
             commitText("")
         } else runBlocking {
@@ -622,6 +666,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
      */
     fun deleteForwards(unit: OperationUnit): Boolean {
         val content = activeContent
+        autocorrectUndo.disarm()
         autoSpace.setInactive()
         phantomSpace.setInactive()
         return if (content.selection.isSelectionMode) {
@@ -904,12 +949,6 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         }
 
         private val state = AtomicInteger(0)
-        var candidateForRevert: SuggestionCandidate? = null
-            private set
-        var textForRevert: String? = null
-            private set
-        var committedForRevert: String? = null
-            private set
 
         val isActive: Boolean
             get() = state.get() and F_IS_ACTIVE != 0
@@ -923,35 +962,21 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         fun setActive(
             showComposingRegion: Boolean,
             stayActiveNextUpdate: Boolean = true,
-            candidate: SuggestionCandidate? = null,
-            originalText: String? = null,
-            committedText: String? = null,
         ) {
             state.set(
                 F_IS_ACTIVE
                     or (if (showComposingRegion) F_SHOW_COMPOSING_REGION else 0)
                     or (if (stayActiveNextUpdate) F_STAY_ACTIVE_NEXT_UPDATE else 0)
             )
-            candidateForRevert = candidate
-            textForRevert = originalText
-            committedForRevert = committedText
         }
 
         fun setInactive() {
             state.set(0)
-            candidateForRevert = null
-            textForRevert = null
-            committedForRevert = null
         }
 
         fun setInactiveFromUpdate() {
-            val prevStateValue = state.getAndUpdate { state ->
+            state.updateAndGet { state ->
                 if ((state and F_STAY_ACTIVE_NEXT_UPDATE) != 0) (state and F_STAY_ACTIVE_NEXT_UPDATE.inv()) else 0
-            }
-            if ((prevStateValue and F_STAY_ACTIVE_NEXT_UPDATE) == 0) {
-                candidateForRevert = null
-                textForRevert = null
-                committedForRevert = null
             }
         }
     }

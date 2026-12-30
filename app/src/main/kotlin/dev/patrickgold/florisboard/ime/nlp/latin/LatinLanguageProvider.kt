@@ -479,9 +479,6 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
 
     private val FLEET_TYPO_CORRECTIONS = FleetTypoCorrections.MAP
 
-    private var lastRevertedWord: String? = null
-    private var lastRevertedTimestamp: Long = 0L
-
     /** Prev token captured during the most recent suggest() call, so an
      *  acceptance can record the personal bigram (prev, accepted). */
     @Volatile private var lastPrevToken: String = ""
@@ -492,12 +489,6 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         flogDebug { "suggestion accepted (${candidate.javaClass.simpleName})" }
         if (candidate is WordSuggestionCandidate) {
             val acceptedWord = candidate.text.toString()
-            val now = SystemClock.elapsedRealtime()
-            val reverted = lastRevertedWord
-            if (reverted != null && now - lastRevertedTimestamp < 10000L && !reverted.equals(acceptedWord, ignoreCase = true)) {
-                FlorisNative.recordPersonalCorrection(reverted, acceptedWord)
-                lastRevertedWord = null
-            }
             FlorisNative.insertWord(acceptedWord, 100)
             // Personal context: the user wrote acceptedWord after the last
             // observed previous token. Incognito never reaches this path.
@@ -537,34 +528,14 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         originalText: String,
         candidate: SuggestionCandidate,
     ) {
-        // The engine corrected originalText and the user took it back:
-        // respect their word from now on. Learning it makes a non-word
-        // original exact (autocorrect never touches exact words), and the
-        // personal pair turns off the context rescues for valid-word
-        // originals — the documented off-switches, driven by one backspace.
-        // If they now pick another suggestion, THAT pair (typed -> chosen)
-        // is the correction worth remembering.
-        lastRevertedWord = originalText
-        lastRevertedTimestamp = SystemClock.elapsedRealtime()
-        FlorisNative.insertWord(originalText, 100)
-        if (lastPrevToken.isNotEmpty()) {
-            FlorisNative.recordPersonalBigram(lastPrevToken, originalText)
+        // The second refusal of the same correction retires it, and only
+        // then is the word they keep typing taken into the dictionary:
+        // backspace after a CORRECT fix, followed by a space, looks just the
+        // same and must not teach the keyboard "teh".
+        if (FlorisNative.recordRejectedCorrection(originalText, candidate.text.toString())) {
+            FlorisNative.insertWord(originalText, 100)
         }
-        // And the negative half: the correction they took back is a
-        // rejection of (typed, suggested). Twice and it stops
-        // auto-committing for that token.
-        FlorisNative.recordRejectedCorrection(originalText, candidate.text.toString())
         persistLearnedState()
-    }
-
-    override suspend fun notifySuggestionReverted(subtype: Subtype, candidate: SuggestionCandidate) {
-        flogDebug { "suggestion reverted (${candidate.javaClass.simpleName})" }
-        // The typo key for a later acceptance is the user's ORIGINAL text,
-        // recorded by notifyCommitReverted below — not the engine's word.
-        // Keying on candidate.text taught the map "sorry" -> "story" after
-        // the engine had wrongly committed "sorry" for "srory" and the user
-        // picked "story": two such episodes and every real "sorry" flipped
-        // (review 2026-09-13).
     }
 
     override suspend fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {

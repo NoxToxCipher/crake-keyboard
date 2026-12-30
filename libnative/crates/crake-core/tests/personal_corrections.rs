@@ -244,3 +244,68 @@ fn learned_state_round_trips_the_observation_count() {
     let r = e2.suggest_with_context("beither", "", 3);
     assert!(r.candidates[0].word == "brother" && r.candidates[0].is_autocorrect, "{:?}", words(&e2, "beither", ""));
 }
+
+fn auto(e: &NlpEngine, typed: &str) -> Option<String> {
+    e.suggest_with_context(typed, "", 5)
+        .candidates
+        .into_iter()
+        .find(|c| c.is_autocorrect)
+        .map(|c| c.word)
+}
+
+#[test]
+fn a_change_of_mind_is_never_a_typo() {
+    // Field report 2026-12-30: "when I type 'beetle' it corrects to 'qld'
+    // ... and vice versa", and "wild" became "wild.exampleaccount". Both
+    // came from erasing one word and typing a different one, twice.
+    let mut e = engine();
+    for (typo, intended) in [
+        ("beetle", "qld"),
+        ("qld", "beetle"),
+        ("wild", "wild.exampleaccount"),
+        ("monday", "tuesday"),
+        ("arrive", "leave"),
+        ("hi", "hey"),
+        ("nah", "no"),
+        ("photo", "photos"),
+        ("cheap", "cheaper"),
+        ("kinda", "quite"),
+        ("form", "from"),
+        ("hat", "hot"),
+    ] {
+        for _ in 0..6 {
+            e.record_personal_correction(typo, intended);
+        }
+        assert_eq!(auto(&e, typo), None, "{typo} -> {intended}: {:?}", words(&e, typo, ""));
+    }
+}
+
+#[test]
+fn a_blob_that_already_holds_a_change_of_mind_heals_on_import() {
+    use crake_core::persist::{LearnedState, LEARNED_VERSION};
+    let blob = LearnedState {
+        version: LEARNED_VERSION,
+        words: vec![("wild.exampleaccount".into(), 180)],
+        corrections: vec![
+            ("beetle".into(), "qld".into(), 9),
+            ("beither".into(), "brother".into(), 2),
+            ("qld".into(), "beetle".into(), 9),
+            ("wild".into(), "wild.exampleaccount".into(), 9),
+        ],
+        bigrams: vec![],
+        rejected: vec![],
+        word_epochs: vec![],
+    }
+    .serialize();
+    let mut e = engine();
+    e.import_learned(&blob).expect("import");
+    for w in ["beetle", "qld", "wild", "Beetle", "Qld", "Wild", "QLD"] {
+        assert_eq!(auto(&e, w), None, "{:?}", words(&e, w, ""));
+    }
+    for w in ["beetle", "qld", "wild"] {
+        assert!(e.personal_correction_with_count(w).is_none(), "{w} still mapped");
+    }
+    println!("wild -> {:?}  wil -> {:?}  wld -> {:?}", words(&e, "wild", ""), words(&e, "wil", ""), words(&e, "wld", ""));
+    // a real habit in the same blob survives
+    assert_eq!(auto(&e, "beither").as_deref(), Some("brother"));
+}

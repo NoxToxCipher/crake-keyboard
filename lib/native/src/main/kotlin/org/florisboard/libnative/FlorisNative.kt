@@ -615,13 +615,14 @@ object FlorisNative {
     /** The user rejected this correction for this typed token (backspace
      * revert). Two rejections and the engine stops auto-committing that
      * pair; the word stays a plain suggestion. */
-    fun recordRejectedCorrection(typo: String, wrongSuggestion: String) {
-        if (!isLoaded) return
-        nativeNlpRecordRejectedCorrection(typo.trim(), wrongSuggestion.trim())
+    /** Returns true once the user has refused this correction often enough to retire it. */
+    fun recordRejectedCorrection(typo: String, wrongSuggestion: String): Boolean {
+        if (!isLoaded) return false
+        return nativeNlpRecordRejectedCorrection(typo.trim(), wrongSuggestion.trim())
     }
 
     @JvmStatic
-    private external fun nativeNlpRecordRejectedCorrection(typo: String, wrongSuggestion: String)
+    private external fun nativeNlpRecordRejectedCorrection(typo: String, wrongSuggestion: String): Boolean
 
     fun recordPersonalCorrection(typo: String, intended: String) {
         if (!isLoaded || typo.isBlank() || intended.isBlank() || typo.equals(intended, ignoreCase = true)) return

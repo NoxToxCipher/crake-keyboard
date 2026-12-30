@@ -50,7 +50,6 @@ class HanShapeBasedLanguageProvider(val context: Context) : SpellingProvider, Su
         const val DB_PATH = "han.sqlite3";
     }
 
-
     private val appContext by context.appContext()
 
     private val maxFreqBySubType = mutableMapOf<String, Int>();
@@ -209,10 +208,6 @@ class HanShapeBasedLanguageProvider(val context: Context) : SpellingProvider, Su
         // Never log candidate content: on debug builds flogDebug writes to
         // logcat, and typed words must not leave the app even there.
         flogDebug { "suggestion accepted (${candidate.javaClass.simpleName})" }
-    }
-
-    override suspend fun notifySuggestionReverted(subtype: Subtype, candidate: SuggestionCandidate) {
-        flogDebug { "suggestion reverted (${candidate.javaClass.simpleName})" }
     }
 
     override suspend fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate): Boolean {

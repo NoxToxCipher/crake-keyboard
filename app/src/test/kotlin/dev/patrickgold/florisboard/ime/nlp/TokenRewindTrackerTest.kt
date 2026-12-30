@@ -16,183 +16,249 @@
 
 package dev.patrickgold.florisboard.ime.nlp
 
+import dev.patrickgold.florisboard.ime.text.key.KeyVariation
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
-import io.kotest.matchers.shouldNotBe
+
+/**
+ * A text field that reports to the tracker in the order and with the
+ * positions EditorInstance does. The old tests called the tracker by hand, in
+ * a sequence the app never produced, and passed for months while it learned
+ * nonsense on a real phone.
+ */
+private class Field(val variation: KeyVariation = KeyVariation.NORMAL) {
+    var now = 0L
+    var text = ""
+    val learned = ArrayList<Pair<String, String>>()
+    var depth = 0
+    var delay = 0
+    val tracker = TokenRewindTracker(clock = { now }).also {
+        it.onCorrectionCaptured = { erased, replacement, d, c ->
+            learned.add(erased to replacement)
+            depth = d
+            delay = c
+        }
+    }
+
+    fun type(chars: String) {
+        for (c in chars) {
+            if (c == ' ' || c in ".,!?") reportTyped()
+            text += c
+        }
+    }
+
+    private fun reportTyped() {
+        val body = text.trimEnd()
+        val token = body.takeLastWhile { !it.isWhitespace() }
+        if (token.isNotEmpty()) {
+            tracker.onTokenCommitted(token, start = body.length - token.length, isRawTyping = true, keyVariation = variation)
+        }
+    }
+
+    /** The engine replaces what was typed when [end] is pressed. */
+    fun autocorrect(typed: String, to: String, end: Char = ' ') {
+        type(typed)
+        text = text.dropLast(typed.length)
+        tracker.onTokenCommitted(to, start = text.length, learnAsCorrection = false, typedOriginal = typed)
+        text += to
+        type(end.toString())
+    }
+
+    /** A word tapped in the strip, which brings its own space. */
+    fun tap(word: String) {
+        text = text.dropLast(text.takeLastWhile { !it.isWhitespace() }.length)
+        tracker.onTokenCommitted(word, start = text.length)
+        text += word
+        type(" ")
+    }
+
+    fun back(n: Int = 1) = repeat(n) {
+        tracker.onTextDeleted(reached = text.length - 1, cursor = text.length, textBefore = text)
+        text = text.dropLast(1)
+    }
+
+    fun clear() {
+        tracker.onTextDeleted(reached = 0, cursor = text.length, textBefore = text)
+        text = ""
+    }
+}
 
 class TokenRewindTrackerTest : FunSpec({
 
-    test("Normal sequential typing without rewind does not trigger correction") {
-        val tracker = TokenRewindTracker()
-        var capturedCount = 0
-        tracker.onCorrectionCaptured = { _, _, _, _ -> capturedCount++ }
-
-        tracker.onTokenCommitted("hello")
-        tracker.onCharacterTyped(" ")
-        tracker.onTokenCommitted("world")
-        tracker.onCharacterTyped(" ")
-
-        capturedCount shouldBe 0
-        tracker.getHistoryTokens() shouldBe listOf("hello", "world")
-        tracker.getPendingRewind() shouldBe null
-    }
-
-    test("Multi-token backspace rewind captures delayed typo and replacement word") {
-        val tracker = TokenRewindTracker()
-        var capturedErased = ""
-        var capturedReplacement = ""
-        var capturedRewindDepth = 0
-        var capturedDelay = 0
-
-        tracker.onCorrectionCaptured = { erased, replacement, rewindDepth, delay ->
-            capturedErased = erased
-            capturedReplacement = replacement
-            capturedRewindDepth = rewindDepth
-            capturedDelay = delay
+    test("clearing two words and typing the first again teaches nothing") {
+        // Field report 2026-12-30: 'beetle' became 'qld', and vice versa.
+        for ((a, b) in listOf("beetle" to "qld", "qld" to "beetle")) {
+            for (erase in listOf<Field.() -> Unit>({ back(a.length + b.length + 2) }, { clear() })) {
+                with(Field()) {
+                    type("$a $b ")
+                    erase()
+                    type("$a ")
+                    learned shouldBe emptyList()
+                }
+                with(Field()) {
+                    tap(a)
+                    tap(b)
+                    erase()
+                    tap(a)
+                    learned shouldBe emptyList()
+                }
+            }
         }
-
-        // 1. User types word1: "toi" + space
-        tracker.onTokenCommitted("toi")
-        tracker.onCharacterTyped(" ")
-
-        // 2. User starts typing word2: "ar" (2 characters into next word)
-        tracker.onCharacterTyped("a")
-        tracker.onCharacterTyped("r")
-
-        // 3. User realizes mistake in word1, presses backspace 5 times
-        // Delete 'r'
-        tracker.onCharacterDeleted("toi a")
-        // Delete 'a'
-        tracker.onCharacterDeleted("toi ")
-        // Delete ' ' -> boundary crossing into 'toi'!
-        tracker.onCharacterDeleted("toi")
-        // Delete 'i'
-        tracker.onCharacterDeleted("to")
-        // Delete 'o'
-        tracker.onCharacterDeleted("t")
-
-        tracker.getPendingRewind() shouldNotBe null
-        tracker.getPendingRewind()?.erasedToken shouldBe "toi"
-
-        // 4. User types correct replacement word: "you" + space
-        tracker.onCharacterTyped("y")
-        tracker.onCharacterTyped("o")
-        tracker.onCharacterTyped("u")
-        tracker.onTokenCommitted("you")
-
-        // 5. Verification
-        capturedErased shouldBe "toi"
-        capturedReplacement shouldBe "you"
-        capturedDelay shouldBe 2 // User typed 2 chars of word2 before backspacing
-        capturedRewindDepth shouldBe 5
-        tracker.getPendingRewind() shouldBe null
     }
 
-    test("Identical word retyping does not produce false positive") {
-        val tracker = TokenRewindTracker()
-        var capturedCount = 0
-        tracker.onCorrectionCaptured = { _, _, _, _ -> capturedCount++ }
-
-        tracker.onTokenCommitted("test")
-        tracker.onCharacterTyped(" ")
-        tracker.onCharacterTyped("a")
-
-        tracker.onCharacterDeleted("test ")
-        tracker.onCharacterDeleted("test")
-        tracker.onCharacterDeleted("tes")
-
-        // Retypes the exact same word
-        tracker.onTokenCommitted("test")
-
-        capturedCount shouldBe 0
+    test("carrying on with a word after deleting its space teaches nothing") {
+        // 'wild' became 'wild.exampleaccount': the full stop brought a space,
+        // the space was deleted and the handle carried on.
+        with(Field()) {
+            type("wild. ")
+            back()
+            type("exampleaccount ")
+            learned shouldBe emptyList()
+        }
+        with(Field()) {
+            type("cat ")
+            back()
+            type("s ")
+            learned shouldBe emptyList()
+        }
     }
 
-    test("An auto-committed replacement is not learned as the user's correction") {
-        // Field loop (2026-09-13): the user erases a word, retypes it with a
-        // slip, and the ENGINE's auto-commit lands ("lile" -> "lille"). That
-        // word was never chosen by the user, yet it was recorded as their
-        // correction and boosted +15 each time, until the wrong word outranked
-        // the right one. Only a raw-typed or tapped replacement may teach.
-        val tracker = TokenRewindTracker()
-        var capturedCount = 0
-        tracker.onCorrectionCaptured = { _, _, _, _ -> capturedCount++ }
-
-        tracker.onTokenCommitted("like")
-        tracker.onCharacterTyped(" ")
-        tracker.onCharacterTyped("i")
-        tracker.onCharacterDeleted("like ")
-        tracker.onCharacterDeleted("like")
-        tracker.onCharacterDeleted("lik")
-        tracker.getPendingRewind()?.erasedToken shouldBe "like"
-
-        // The engine replaces the retyped slip on space: not the user's word.
-        tracker.onTokenCommitted("lille", learnAsCorrection = false)
-
-        capturedCount shouldBe 0
-        // The rewind is consumed either way: the next typed word is not a
-        // replacement for the erased one.
-        tracker.getPendingRewind() shouldBe null
-        tracker.getHistoryTokens() shouldBe listOf("lille")
+    test("ordinary typing teaches nothing") {
+        with(Field()) {
+            type("hello world ")
+            learned shouldBe emptyList()
+            tracker.getHistoryTokens() shouldBe listOf("hello", "world")
+        }
     }
 
-    test("Erasing an engine word and typing another teaches the TYPED slip, never the engine's word") {
-        // Review 2026-09-13: "thde" auto-committed "this"; the user erased
-        // it and typed "the". The lesson is thde -> the. Recording this ->
-        // the would have made every real "this" auto-correct away.
-        val tracker = TokenRewindTracker()
-        var captured: Pair<String, String>? = null
-        tracker.onCorrectionCaptured = { erased, replacement, _, _ -> captured = erased to replacement }
-
-        tracker.onTokenCommitted("this", learnAsCorrection = false, typedOriginal = "thde")
-        tracker.onCharacterTyped(" ")
-        tracker.onCharacterTyped("m")
-        tracker.onCharacterDeleted("this ")
-        tracker.onCharacterDeleted("this")
-        tracker.onCharacterDeleted("thi")
-        tracker.getPendingRewind()?.erasedToken shouldBe "thde"
-
-        tracker.onTokenCommitted("the")
-        captured shouldBe ("thde" to "the")
+    test("a slip noticed two letters into the next word is learned, ended by a space") {
+        with(Field()) {
+            type("toi ar")
+            back(6)
+            type("you ")
+            learned shouldBe listOf("toi" to "you")
+            depth shouldBe 6
+            delay shouldBe 2
+        }
     }
 
-    test("An engine word with no typed original is consumed by a rewind but teaches nothing") {
-        val tracker = TokenRewindTracker()
-        var capturedCount = 0
-        tracker.onCorrectionCaptured = { _, _, _, _ -> capturedCount++ }
-
-        tracker.onTokenCommitted("this", learnAsCorrection = false)
-        tracker.onCharacterTyped(" ")
-        tracker.onCharacterTyped("m")
-        tracker.onCharacterDeleted("this ")
-        tracker.onCharacterDeleted("this")
-        tracker.onCharacterDeleted("thi")
-        tracker.onTokenCommitted("the")
-
-        capturedCount shouldBe 0
-        tracker.getPendingRewind() shouldBe null
+    test("a slip noticed one word later is learned against the right word") {
+        with(Field()) {
+            type("thsi is ")
+            back(8)
+            type("this ")
+            learned shouldBe listOf("thsi" to "this")
+        }
+        with(Field()) {
+            type("so thsi is ")
+            back(8)
+            type("this ")
+            learned shouldBe listOf("thsi" to "this")
+        }
     }
 
-    test("Explicit cursor repositioning cancels pending rewind") {
-        val tracker = TokenRewindTracker()
-        var capturedCount = 0
-        tracker.onCorrectionCaptured = { _, _, _, _ -> capturedCount++ }
+    test("typing the same word again teaches nothing") {
+        with(Field()) {
+            type("test a")
+            back(4)
+            type("st ")
+            learned shouldBe emptyList()
+        }
+    }
 
-        tracker.onTokenCommitted("typo")
-        tracker.onCharacterTyped(" ")
-        tracker.onCharacterTyped("n")
+    test("an auto-committed replacement is not learned as the user's correction") {
+        // Field loop 2026-09-13: "lile" -> "lille", recorded as their choice
+        // and boosted each time.
+        with(Field()) {
+            type("like i")
+            back(6)
+            autocorrect("lile", "lille")
+            learned shouldBe emptyList()
+        }
+    }
 
-        tracker.onCharacterDeleted("typo ")
-        tracker.onCharacterDeleted("typo")
+    test("erasing an engine word teaches the typed slip, never the engine's word") {
+        for (end in listOf(' ', '.', ',')) {
+            with(Field()) {
+                autocorrect("thde", "this", end)
+                back(5)
+                type("the$end")
+                learned shouldBe listOf("thde" to "the")
+            }
+        }
+    }
 
-        tracker.getPendingRewind() shouldNotBe null
+    test("a tapped word is never a typo") {
+        with(Field()) {
+            tap("form")
+            back(5)
+            type("from ")
+            learned shouldBe emptyList()
+        }
+    }
 
-        // User taps somewhere else on screen
-        tracker.onExplicitSelectionOrCursorJump()
+    test("an abandoned rewind does not jam the next one") {
+        with(Field()) {
+            type("one two ")
+            back(4)
+            now += 60_000
+            type("three ")
+            learned shouldBe emptyList()
+            type("teh ")
+            back(4)
+            type("the ")
+            learned shouldBe listOf("teh" to "the")
+        }
+    }
 
-        tracker.getPendingRewind() shouldBe null
+    test("a word put in earlier in the text is not mistaken for a replacement") {
+        with(Field()) {
+            type("see teh ")
+            back(4)
+            // the cursor is moved to the front and a word added there
+            tracker.onTokenCommitted("I", start = 0, isRawTyping = true)
+            tracker.onTokenCommitted("the", start = 4, isRawTyping = true)
+            learned shouldBe emptyList()
+        }
+    }
 
-        // Committing a new word in a different location does not correlate to old rewind
-        tracker.onTokenCommitted("unrelated")
-        capturedCount shouldBe 0
+    test("punctuation around a word does not hide the slip") {
+        for ((typed, retyped) in listOf("teh, " to "the, ", "\"teh\" " to "\"the\" ", "(teh " to "(the ")) {
+            with(Field()) {
+                type("so $typed")
+                back(typed.length)
+                type(retyped)
+                learned shouldBe listOf("teh" to "the")
+            }
+        }
+        with(Field()) {
+            type("\"")
+            autocorrect("thde", "this", ',')
+            type(" ")
+            back(6)
+            type("the ")
+            learned shouldBe listOf("thde" to "the")
+        }
+    }
+
+    test("a word that has moved is not taken for the one erased") {
+        with(Field()) {
+            type("teh ")
+            // something was pasted in front of it, unseen by the tracker
+            text = "my $text"
+            back(4)
+            type("the ")
+            learned shouldBe emptyList()
+        }
+    }
+
+    test("nothing typed in a password field is kept or learned") {
+        with(Field(KeyVariation.PASSWORD)) {
+            type("kookabura ")
+            back(10)
+            type("kookaburra ")
+            learned shouldBe emptyList()
+            tracker.getHistoryTokens() shouldBe emptyList()
+        }
     }
 })

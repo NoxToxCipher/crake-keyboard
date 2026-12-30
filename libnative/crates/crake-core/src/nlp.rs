@@ -916,6 +916,29 @@ pub fn edit_count(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Could `intended` be what someone meant when they typed `typed`?
+///
+/// The rewind tracker sees a word erased and another typed in its place. That
+/// is a typo being fixed only when the two look alike; otherwise the person
+/// changed their mind, and remembering it made "beetle" type "qld", "qld"
+/// type "beetle" and "wild" type "wild.exampleaccount" (field report
+/// 2026-12-30). Both sides must be plain words, one edit apart, or two when
+/// both have five letters or more. Apostrophes are free: "im" -> "I'm".
+pub fn is_plausible_typo_pair(typed: &str, intended: &str) -> bool {
+    let is_word = |w: &str| {
+        w.chars().any(|c| c.is_alphabetic()) && w.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'))
+    };
+    if !is_word(typed) || !is_word(intended) {
+        return false;
+    }
+    let bare = |w: &str| w.chars().filter(|c| !matches!(c, '\'' | '’')).flat_map(char::to_lowercase).collect::<String>();
+    let (a, b) = (bare(typed), bare(intended));
+    let shorter = a.chars().count().min(b.chars().count());
+    let allowed = if shorter >= 5 { 2 } else { 1 };
+    // A swap is one slip of the thumbs, though it is two plain edits.
+    edit_count(&a, &b) <= allowed || is_adjacent_transposition(&a, &b)
+}
+
 /// True when `word` is `typed_lower` with apostrophes added ("I'll" for
 /// "ill", "it's" for "its"), case-insensitively.
 pub fn is_apostrophe_variant(word: &str, typed_lower: &str) -> bool {
@@ -1190,8 +1213,10 @@ impl NlpEngine {
         // observations. Words, bigrams, rejections and epochs are kept.
         let trusted_corrections = if state.version >= 4 { state.corrections } else { Vec::new() };
         for (typo, intended, n) in trusted_corrections {
-            // Purge pairs keyed on an everyday word: never a real habit.
-            if self.corpus_freq(&typo) >= 236 {
+            // Purge pairs keyed on an everyday word, and pairs that were a
+            // change of mind: never a real habit. This is what heals a phone
+            // that already learned "beetle" -> "qld" (2026-12-30).
+            if self.corpus_freq(&typo) >= 236 || !is_plausible_typo_pair(&typo, &intended) {
                 continue;
             }
             let counter = self.personal_corrections.entry(typo).or_default();
@@ -1833,8 +1858,9 @@ impl NlpEngine {
             return;
         }
         // An everyday word is never a "typo" to remember a correction for
-        // (see suggest stage 0): refuse the pair at the door.
-        if self.corpus_freq(&typo) >= 236 {
+        // (see suggest stage 0): refuse the pair at the door. So is a pair
+        // that is a change of mind and not a slip.
+        if self.corpus_freq(&typo) >= 236 || !is_plausible_typo_pair(&typo, &intended) {
             return;
         }
         // Same capacity discipline as learned words and personal bigrams:
@@ -2439,8 +2465,14 @@ impl NlpEngine {
 
         // 0. The user's own corrections come first. A token they have erased
         // and retyped as the same other word at least twice is theirs to
-        // define ("beither" -> "brother"), valid word or not; a single
-        // observation only earns a visible suggestion. Observations are per
+        // define ("beither" -> "brother") when it is not a word; a single
+        // observation only earns a visible suggestion. A REAL word they
+        // typed correctly is never replaced by this map, however often they
+        // have swapped it for another: "photo" -> "photos" and "form" ->
+        // "from" are ordinary writing, and being overruled on a word typed
+        // right is the worst thing a keyboard does (field report
+        // 2026-12-30). The one exception is a spelling they keep putting
+        // back, American to British ("color" -> "colour"). Observations are per
         // user and never come from the engine's own auto-commits; two
         // reverts still retire the flip (rejected_corrections, below).
         // Until 2026-09-13 this map was recorded and persisted but never
@@ -2472,8 +2504,18 @@ impl NlpEngine {
             None
         };
         let personal_pin: Option<String> = personal.as_ref().map(|(w, _)| w.clone());
-        if let Some((formatted, n)) = &personal {
-            if *n >= PERSONAL_AUTOCOMMIT_MIN_OBSERVATIONS {
+        let personal_auto = personal.as_ref().is_some_and(|(intended, n)| {
+            // Junk entries ("teh", "imm", "tue" all ship at 60) still count
+            // as typos unless the pair only adds or drops an ending.
+            let intended = intended.to_lowercase();
+            let is_real_word = is_exact && self.corpus_freq(&trimmed_lower) >= AUTOCOMMIT_MIN_FREQ;
+            let same_stem = intended.starts_with(&trimmed_lower) || trimmed_lower.starts_with(&intended);
+            let respelling = crate::british_spelling::to_british_spelling(&trimmed_lower) == Some(intended.as_str());
+            *n >= PERSONAL_AUTOCOMMIT_MIN_OBSERVATIONS
+                && (respelling || !(is_real_word || (is_exact && same_stem)))
+        });
+        if let Some((formatted, _)) = &personal {
+            if personal_auto {
                 candidates.push(RankedCandidate {
                     word: formatted.clone(),
                     is_autocorrect: true,
@@ -3497,9 +3539,10 @@ impl NlpEngine {
 
         // A once-observed personal correction is a visible suggestion in
         // slot 2 (never an auto-commit): the user sees what the keyboard
-        // has learned before it is allowed to act on it.
-        if let Some((formatted, n)) = &personal {
-            if *n < PERSONAL_AUTOCOMMIT_MIN_OBSERVATIONS {
+        // has learned before it is allowed to act on it. One keyed on a real
+        // word stays there for good.
+        if let Some((formatted, _)) = &personal {
+            if !personal_auto {
                 // Usually the word is already somewhere in the pool (a
                 // correction is mostly one edit away): move it up rather
                 // than skipping, or it never gets seen before it starts

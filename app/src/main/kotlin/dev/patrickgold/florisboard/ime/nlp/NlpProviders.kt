@@ -153,20 +153,10 @@ interface SuggestionProvider : NlpProvider {
     suspend fun notifySuggestionAccepted(subtype: Subtype, candidate: SuggestionCandidate)
 
     /**
-     * Is called when a previously automatically accepted suggestion has been reverted by the user with backspace. This
-     * is purely a notification about an event and can safely be ignored if not needed.
-     *
-     * @param subtype Information about the current subtype, primarily used for getting the primary and secondary
-     *  language for correct dictionary selection.
-     * @param candidate The exact suggestion candidate which has been reverted.
-     */
-    suspend fun notifySuggestionReverted(subtype: Subtype, candidate: SuggestionCandidate)
-
-    /**
-     * Is called when a backspace revert RESTORED the user's original typed
-     * text in place of an auto-committed candidate. The strongest possible
-     * "the correction was wrong" signal: providers should respect
-     * [originalText] in the future. Default: ignore.
+     * Is called when the user took an auto-correction back with one
+     * backspace AND then kept [originalText] by ending the word again.
+     * Backspace alone is not reported: it may have been a stray key.
+     * Default: ignore.
      */
     suspend fun notifyCommitReverted(
         subtype: Subtype,
@@ -262,10 +252,6 @@ object FallbackNlpProvider : SpellingProvider, SuggestionProvider {
     }
 
     override suspend fun notifySuggestionAccepted(subtype: Subtype, candidate: SuggestionCandidate) {
-        // Do nothing
-    }
-
-    override suspend fun notifySuggestionReverted(subtype: Subtype, candidate: SuggestionCandidate) {
         // Do nothing
     }
 

@@ -103,10 +103,6 @@ class EmojiSuggestionProvider(private val context: Context) : SuggestionProvider
         EmojiHistoryHelper.markEmojiUsed(prefs, candidate.emoji)
     }
 
-    override suspend fun notifySuggestionReverted(subtype: Subtype, candidate: SuggestionCandidate) {
-        // No-op
-    }
-
     override suspend fun removeSuggestion(subtype: Subtype, candidate: SuggestionCandidate) = false
 
     override suspend fun destroy() {

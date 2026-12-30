@@ -1332,12 +1332,14 @@ pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpReco
     _class: JClass,
     typo: JString,
     wrong_suggestion: JString,
-) {
+) -> jboolean {
     let t = env.get_string(&typo).map(|s| s.to_str().unwrap_or("").to_string()).unwrap_or_default();
     let w = env.get_string(&wrong_suggestion).map(|s| s.to_str().unwrap_or("").to_string()).unwrap_or_default();
     if let Ok(mut engine) = NLP_ENGINE.write() {
         engine.record_rejected_correction(&t, &w);
+        return engine.is_rejected_correction(&t, &w) as jboolean;
     }
+    0
 }
 
 #[no_mangle]

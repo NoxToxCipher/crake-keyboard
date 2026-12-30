@@ -18,207 +18,150 @@ package dev.patrickgold.florisboard.ime.nlp
 
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
 import org.florisboard.libnative.FlorisNative
-import java.util.ArrayDeque
 
 /**
- * Multi-Token Retroactive Rewind Harvester.
+ * Learns from a word being erased and typed again: "thde ", back, "the ".
  *
- * Captures delayed corrections where a user made a typo in word1, typed a space and started
- * typing word2, and then rapidly backspaced across the space boundary to erase and replace word1.
+ * Every committed word is remembered with the position it starts at. When a
+ * later word starts at the exact position of one that was erased, it took its
+ * place, and the pair goes to the engine (which still refuses a pair that does
+ * not look like a slip) and to the flight recorder.
  *
- * Correlates the original typo with the replacement word and feeds it into:
- * 1. On-Device Real-Time NLP Learning (FlorisNative.recordPersonalCorrection).
- * 2. Privacy-Shielded Local Flight Recorder (FlightRecorderManager.logRetroactiveRewind).
+ * Positions are the point. This used to pair the LAST word erased with
+ * whatever was typed next, so clearing "beetle qld" and starting again with
+ * "beetle" taught qld -> beetle, and clearing "qld beetle" taught the reverse
+ * (field report 2026-12-30).
  */
 class TokenRewindTracker(
-    private val maxHistory: Int = 5,
+    private val maxHistory: Int = 16,
     private val rewindTimeoutMs: Long = 15_000L,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /**
-     * @param userChosen false when the ENGINE put this token in the field
-     *   (an auto-commit). Such an entry can only teach through
-     *   [typedOriginal] — what the user actually typed before the engine
-     *   replaced it — never through its own text, or erasing the engine's
-     *   wrong word and typing the right one would record the engine's word
-     *   as the user's typo (review 2026-09-13: "this" -> "the").
+     * @param typed what the person themselves typed for this token: the token
+     *   when they typed it, what the engine replaced when it was auto-corrected
+     *   ("thde" for "this"), and null for a word they tapped or glided. Only
+     *   something typed can be a typo.
      */
-    data class TokenEntry(
-        val text: String,
-        val length: Int,
-        val timestamp: Long = System.currentTimeMillis(),
-        val userChosen: Boolean = true,
-        val typedOriginal: String? = null,
-    )
+    private class Token(val text: String, val start: Int, val typed: String?) {
+        val end get() = start + text.length
+    }
 
-    data class ActiveRewind(
-        val erasedToken: String,
-        val partialNextWordChars: Int,
-        var rewindDepth: Int,
-        val startTime: Long = System.currentTimeMillis(),
-        val learnable: Boolean = true,
-    )
+    private class Rewind(val partialNextWordChars: Int) {
+        val erased = ArrayList<Token>()
+        var depth = 0
+        var lastDeletion = 0L
+    }
 
-    private val tokenHistory = ArrayDeque<TokenEntry>()
-    private var pendingRewind: ActiveRewind? = null
-    private var consecutiveBackspaces = 0
-    private var lastBackspaceTime = 0L
-    private var currentPartialWordLength = 0
-    private var initialPartialWordChars = 0
+    private val history = ArrayList<Token>()
+    private var pending: Rewind? = null
 
     // Callback for testing & decoupling
     var onCorrectionCaptured: ((erased: String, replacement: String, rewindDepth: Int, cognitiveDelay: Int) -> Unit)? = null
 
-    @Synchronized
-    fun onCharacterTyped(char: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastBackspaceTime > 1500L) {
-            consecutiveBackspaces = 0
-            initialPartialWordChars = 0
-        }
-        if (char == " " || char == "\n" || char == "." || char == "!" || char == "?" || char == ",") {
-            currentPartialWordLength = 0
-            initialPartialWordChars = 0
-        } else {
-            currentPartialWordLength += char.length
-        }
-    }
-
     /**
-     * @param learnAsCorrection false when the committed token was chosen by
-     *   the ENGINE (an auto-commit on space/punctuation), not by the user. A
-     *   rewind followed by an auto-commit is still consumed, but it teaches
-     *   nothing: recording the engine's own guess as the user's correction
-     *   boosted a wrong word (+15 per record) until it outranked the right
-     *   one — "lile" -> "lille" over "like" (field loop, 2026-09-13).
+     * @param start position in the editor of the first character of [token].
+     * @param isRawTyping true when the person typed [token] letter by letter.
+     * @param learnAsCorrection false when the ENGINE chose [token], or in
+     *   incognito. It still ends the rewind but teaches nothing: recording the
+     *   engine's own guess as the user's correction boosted a wrong word until
+     *   it outranked the right one ("lile" -> "lille", 2026-09-13).
+     * @param typedOriginal what stood in the field before the engine replaced
+     *   it; erasing the engine's word and typing another teaches THAT pair.
      */
     @Synchronized
     fun onTokenCommitted(
         token: String,
+        start: Int,
         isRawTyping: Boolean = false,
         keyVariation: KeyVariation = KeyVariation.NORMAL,
         packageName: String? = null,
         learnAsCorrection: Boolean = true,
         typedOriginal: String? = null,
     ) {
-        val cleanToken = token.trim()
-        if (cleanToken.isEmpty()) return
-
-        val now = System.currentTimeMillis()
-        val rewind = pendingRewind
-
-        // Check if this newly committed token replaces an erased token from an active rewind
-        if (rewind != null && (now - rewind.startTime <= rewindTimeoutMs)) {
-            val erased = rewind.erasedToken.trim()
-            if (learnAsCorrection && rewind.learnable && erased.isNotEmpty() && !erased.equals(cleanToken, ignoreCase = true) && erased.length >= 2 && cleanToken.length >= 2) {
-                // High-value retroactive correction captured!
-                onCorrectionCaptured?.invoke(erased, cleanToken, rewind.rewindDepth, rewind.partialNextWordChars)
-
-                // 1. Train on-device Rust engine immediately
-                try {
-                    if (FlorisNative.isAvailable()) {
-                        FlorisNative.recordPersonalCorrection(erased, cleanToken)
-                    }
-                } catch (e: Throwable) {
-                    // Safety containment
-                }
-
-                // 2. Log enriched telemetry event
-                FlightRecorderManager.logRetroactiveRewind(
-                    erasedToken = erased,
-                    replacementToken = cleanToken,
-                    rewindDepth = rewind.rewindDepth,
-                    cognitiveDelayChars = rewind.partialNextWordChars,
-                    keyVariation = keyVariation,
-                    packageName = packageName,
-                )
-            }
-            pendingRewind = null
-        }
-
-        // Add to rolling history
-        if (tokenHistory.size >= maxHistory) {
-            tokenHistory.removeFirst()
-        }
-        tokenHistory.addLast(
-            TokenEntry(
-                text = cleanToken,
-                length = cleanToken.length,
-                timestamp = now,
-                userChosen = learnAsCorrection,
-                typedOriginal = if (learnAsCorrection) null else typedOriginal?.trim()?.takeIf { it.isNotEmpty() },
-            )
-        )
-        currentPartialWordLength = 0
-        initialPartialWordChars = 0
-        consecutiveBackspaces = 0
-    }
-
-    @Synchronized
-    fun onCharacterDeleted(textBefore: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastBackspaceTime <= 2000L) {
-            consecutiveBackspaces++
-        } else {
-            consecutiveBackspaces = 1
-            initialPartialWordChars = currentPartialWordLength
-        }
-        if (consecutiveBackspaces == 1) {
-            initialPartialWordChars = currentPartialWordLength
-        }
-        lastBackspaceTime = now
-
-        val rewind = pendingRewind
-        if (rewind != null) {
-            rewind.rewindDepth++
+        if (keyVariation == KeyVariation.PASSWORD) {
+            reset()
             return
         }
+        // Quotes, brackets and the full stop are not part of the word.
+        val lead = token.indexOfFirst { it.isLetterOrDigit() }
+        if (lead < 0) return
+        val text = token.substring(lead).trimEnd { !it.isLetterOrDigit() }
+        @Suppress("NAME_SHADOWING") val start = start + lead
+        // The space or full stop after an auto-correction reports the word a
+        // second time, as if it had been typed. It was not.
+        val last = history.lastOrNull()
+        if (isRawTyping && last != null && last.end == start + text.length &&
+            (last.text.endsWith(text) || text.endsWith(last.text))
+        ) return
 
-        // Detect if backspacing has erased across a space boundary into a previous token
-        if (consecutiveBackspaces >= 2 && tokenHistory.isNotEmpty()) {
-            val lastCommitted = tokenHistory.peekLast() ?: return
-            
-            // If the current partial word was completely erased and we are now deleting the previous token
-            if (currentPartialWordLength <= 0 || consecutiveBackspaces > initialPartialWordChars) {
-                val targetToken = tokenHistory.removeLast()
-
-                // An engine-chosen token teaches through what the user
-                // typed before it was replaced; with no record of that,
-                // the rewind still consumes the token but learns nothing.
-                pendingRewind = ActiveRewind(
-                    erasedToken = targetToken.typedOriginal ?: targetToken.text,
-                    partialNextWordChars = initialPartialWordChars,
-                    rewindDepth = consecutiveBackspaces,
-                    startTime = now,
-                    learnable = targetToken.userChosen || targetToken.typedOriginal != null,
-                )
+        val rewind = pending?.takeIf { clock() - it.lastDeletion <= rewindTimeoutMs }
+        pending = null
+        val erased = rewind?.erased?.firstOrNull { it.start == start }?.typed
+        if (rewind != null && erased != null && learnAsCorrection &&
+            erased.length >= 2 && text.length >= 2 && !erased.equals(text, ignoreCase = true)
+        ) {
+            onCorrectionCaptured?.invoke(erased, text, rewind.depth, rewind.partialNextWordChars)
+            try {
+                if (FlorisNative.isAvailable()) {
+                    FlorisNative.recordPersonalCorrection(erased, text)
+                }
+            } catch (_: Throwable) {
+                // Safety containment
             }
+            FlightRecorderManager.logRetroactiveRewind(
+                erasedToken = erased,
+                replacementToken = text,
+                rewindDepth = rewind.depth,
+                cognitiveDelayChars = rewind.partialNextWordChars,
+                keyVariation = keyVariation,
+                packageName = packageName,
+            )
         }
-        if (currentPartialWordLength > 0) {
-            currentPartialWordLength--
-        }
+
+        // Text went in here, so every position from here on is out of date.
+        history.removeAll { it.start >= start }
+        if (history.size >= maxHistory) history.removeAt(0)
+        history.add(
+            Token(
+                text = text,
+                start = start,
+                typed = if (isRawTyping) text.takeIf { learnAsCorrection } else typedOriginal?.trim()?.ifEmpty { null },
+            )
+        )
     }
 
+    /**
+     * The text from [reached] up to [cursor] is about to be deleted.
+     *
+     * @param textBefore what stands before [cursor] now. A remembered word
+     *   that is no longer where it was (text pasted or typed in front of it)
+     *   is forgotten and not taken for the one being erased.
+     */
     @Synchronized
-    fun onExplicitSelectionOrCursorJump() {
-        // Clear pending rewind on arbitrary jumps to prevent false correlation
-        pendingRewind = null
-        consecutiveBackspaces = 0
-        currentPartialWordLength = 0
-        initialPartialWordChars = 0
+    fun onTextDeleted(reached: Int, cursor: Int, textBefore: CharSequence) {
+        val now = clock()
+        val rewind = pending?.takeIf { now - it.lastDeletion <= rewindTimeoutMs }
+            ?: Rewind(partialNextWordChars = (cursor - 1 - (history.lastOrNull()?.end ?: cursor)).coerceAtLeast(0))
+        pending = rewind
+        rewind.depth++
+        rewind.lastDeletion = now
+        // Anything after the cursor is about to move; its position is void.
+        history.removeAll { it.start >= cursor }
+        while (history.isNotEmpty() && history.last().end > reached) {
+            val token = history.removeAt(history.lastIndex)
+            if (textBefore.startsWith(token.text, token.start - (cursor - textBefore.length))) {
+                rewind.erased.add(token)
+            }
+        }
     }
 
     @Synchronized
     fun reset() {
-        tokenHistory.clear()
-        pendingRewind = null
-        consecutiveBackspaces = 0
-        currentPartialWordLength = 0
-        initialPartialWordChars = 0
+        history.clear()
+        pending = null
     }
 
     @Synchronized
-    fun getHistoryTokens(): List<String> = tokenHistory.map { it.text }
-
-    @Synchronized
-    fun getPendingRewind(): ActiveRewind? = pendingRewind
+    fun getHistoryTokens(): List<String> = history.map { it.text }
 }
