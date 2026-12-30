@@ -172,6 +172,25 @@ pub struct TouchModel {
 }
 
 impl TouchModel {
+    /// The letters a thumb aiming for them can miss into the space bar: the
+    /// bottom letter row, without the keys left and right of the bar.
+    pub fn letters_above_space(&self) -> Vec<char> {
+        let bottom = self.centers.values().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        let left = self.centers.values().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let right = self.centers.values().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        let mut letters: Vec<char> = self
+            .centers
+            .iter()
+            .filter(|&(c, &(x, y))| {
+                let across = (x - left) / (right - left).max(1.0);
+                c.is_alphabetic() && y > bottom - self.pitch_y * 0.5 && (0.35..=0.85).contains(&across)
+            })
+            .map(|(&c, _)| c)
+            .collect();
+        letters.sort_unstable();
+        letters
+    }
+
     /// Builds a model from per-key characters and centre coordinates.
     /// Returns `None` for degenerate input (fewer than two distinct keys, or
     /// a collapsed layout with zero pitch).

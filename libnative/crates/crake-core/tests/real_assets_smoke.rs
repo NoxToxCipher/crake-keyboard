@@ -18,6 +18,7 @@ fn engine() -> NlpEngine {
         e.corpus_insert(w, f);
     })
     .expect("dict parse");
+    e.add_local_words();
     let big = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../app/src/main/assets/ime/dict/bigrams.crkb"

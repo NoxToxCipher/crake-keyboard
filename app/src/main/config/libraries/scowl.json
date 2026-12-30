@@ -1,0 +1,14 @@
+{
+  "uniqueId": "scowl",
+  "name": "SCOWL (English word lists)",
+  "developers": [
+    {
+      "name": "Kevin Atkinson",
+      "organisationUrl": "http://wordlist.aspell.net"
+    }
+  ],
+  "website": "http://wordlist.aspell.net",
+  "licenses": [
+    "scowl"
+  ]
+}

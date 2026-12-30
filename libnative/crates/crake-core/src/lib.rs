@@ -15,6 +15,7 @@ pub mod british_spelling;
 pub mod composing;
 pub mod core_dict;
 pub mod hit_test;
+pub mod known_words;
 pub mod persist;
 pub mod rescorer;
 pub mod rescorer_weights;

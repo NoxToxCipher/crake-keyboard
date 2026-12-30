@@ -661,6 +661,12 @@ pub fn retro_word_fix(prev: &str, next: &str) -> Option<String> {
     })
 }
 
+/// Whether the word after `prev_word` belongs to the same sentence.
+fn sentence_goes_on(prev_word: &str) -> bool {
+    !prev_word.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '\u{201d}' | '\u{2019}'))
+        .ends_with(['.', '!', '?', ':', ';', '\u{2026}'])
+}
+
 const APOSTROPHE_CHARS: [char; 3] = ['\'', '\u{2019}', '\u{2018}'];
 
 /// Chat prefixes that get run into the next word on a phone. The splitter
@@ -694,6 +700,36 @@ pub fn chat_prefix_of(token: &str) -> Option<(&'static str, &str)> {
 pub const CURATED_CONTEXT_SLIPS: &[(&str, &str, &str)] = &[
     ("i", "an", "am"),
     ("i", "ma", "am"),
+];
+
+/// Three-letter tokens the dictionary does not have and people type on purpose:
+/// names, units, abbreviations. The sentence must not talk the keyboard out of
+/// them.
+const SHORT_WORDS_TO_KEEP: &[&str] = &[
+    "abn", "avo", "awk",
+];
+
+/// Three-letter entries of the dictionary that are nearly always a slip. A
+/// closed list: about 2,100 entries are as rare as these, and most are words,
+/// names or abbreviations. Going by rarity alone turned "the loo" into "the
+/// look" and "and kay" into "and may" (review, 2026-12-31).
+const THREE_LETTER_SLIPS: &[&str] = &[
+    "aan", "aas", "abd", "ake", "alo", "ane", "aso", "ast", "awa", "bes", "cme", "cna", "cre", "csn", "dro", "eac",
+    "eas", "edn", "epr", "fel", "fet", "fou", "fre", "ful", "ger", "gol", "gor", "gte", "hae", "hav", "hel", "hin",
+    "hou", "hsa", "hsi", "hye", "ife", "ihs", "ime", "ise", "itt", "kee", "lif", "lik", "lok", "mak", "mch", "mea",
+    "mor", "mst", "mus", "nex", "nme", "nwo", "nws", "ome", "ope", "oth", "ove", "prt", "puy", "ral", "snd", "soe",
+    "som", "sto", "stp", "suh", "tak", "teh", "tem", "tha", "thi", "thr", "ths", "tht", "tne", "tou", "tro", "ure",
+    "ust", "wel", "wer", "whl", "wor", "yiu", "yoy",
+];
+
+/// Two-letter tokens that are nearly always a slip. A closed list, because
+/// two letters are as often initials, a unit or a state. Not here on purpose:
+/// "fr" and "ts" are typed as they are, and "ot" is as much "it" as "not",
+/// which turned "i did ot" into its opposite.
+const TWO_LETTER_SLIPS: &[&str] = &[
+    "ar", "bt", "ca", "cn", "di", "dp", "ee", "fi", "fo", "ge", "hs", "ht", "hv", "hw", "ib", "ir", "iy",
+    "jy", "kn", "ky", "lt", "od", "og", "ou", "pn", "te", "th", "ti", "tk", "ue", "ut", "wn", "wr",
+    "ws", "wt", "yu",
 ];
 
 pub const GLIDE_CONTRACTION_BARE: &[&str] = &[
@@ -941,6 +977,67 @@ pub fn edit_count(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]
+}
+
+/// The words `token` could be a correctly spelled form of: "abseiled" gives
+/// "abseil", "rostering" gives "roster", "chillies" gives "chilly" and
+/// "chillie". Spelling rules are applied strictly, so that a slip does not
+/// pass as an inflection: "reduceed" gives nothing.
+fn regular_stems(token: &str, with_prefixes: bool) -> Vec<String> {
+    let is_vowel = |c: char| "aeiou".contains(c);
+    let takes_es = |s: &str| ["s", "x", "z", "ch", "sh", "o"].iter().any(|e| s.ends_with(e));
+    let mut stems: Vec<String> = Vec::new();
+    if let Some(s) = token.strip_suffix("ies") {
+        stems.extend([format!("{s}y"), format!("{s}ie")]);
+    } else if let Some(s) = token.strip_suffix("es").filter(|s| takes_es(s)) {
+        stems.extend([s.to_string(), format!("{s}e")]);
+    } else if let Some(s) = token.strip_suffix('s').filter(|s| !takes_es(s)) {
+        stems.push(s.to_string());
+    }
+    for suffix in ["ed", "ing", "er", "ers", "able"] {
+        let Some(s) = token.strip_suffix(suffix) else { continue };
+        let c: Vec<char> = s.chars().collect();
+        let n = c.len();
+        if n < 3 {
+            continue;
+        }
+        // A final e is dropped before these endings, except after another e.
+        if c[n - 1] != 'e' || c[n - 2] == 'e' {
+            stems.push(s.to_string());
+        }
+        if !is_vowel(c[n - 1]) || c[n - 1] == 'u' {
+            stems.push(format!("{s}e"));
+        }
+        // A consonant doubles after a single vowel only: "shipping", never "meanning".
+        if n >= 4 && c[n - 1] == c[n - 2] && !is_vowel(c[n - 1]) && is_vowel(c[n - 3]) && !is_vowel(c[n - 4]) {
+            stems.push(c[..n - 1].iter().collect());
+        }
+        if let Some(i) = s.strip_suffix('i').filter(|_| suffix != "ing") {
+            stems.push(format!("{i}y"));
+        }
+    }
+    if let Some(s) = token.strip_suffix("ly") {
+        stems.push(s.to_string());
+        if let Some(i) = s.strip_suffix('i') {
+            stems.push(format!("{i}y"));
+        }
+    }
+    for (british, american) in [
+        ("ise", "ize"), ("ised", "ized"), ("ises", "izes"), ("ising", "izing"),
+        ("isation", "ization"), ("iser", "izer"), ("isers", "izers"),
+    ] {
+        if let Some(s) = token.strip_suffix(british) {
+            stems.push(format!("{s}{american}"));
+        }
+    }
+    if with_prefixes {
+        for prefix in ["un", "re", "pre", "non", "de", "mis", "over", "out"] {
+            if let Some(s) = token.strip_prefix(prefix) {
+                stems.push(s.to_string());
+            }
+        }
+    }
+    stems
 }
 
 /// Could `intended` be what someone meant when they typed `typed`?
@@ -1493,7 +1590,10 @@ impl NlpEngine {
     /// "the" 255, "nod" 191 vs "and" 254, "lille" 170 vs "like" 254).
     fn outranked_by_adjacent_slip(&self, query_lower: &str, word: &str, learned_freq: u32) -> bool {
         const SLIP_YIELD_MARGIN: u32 = 20;
-        let base = self.corpus_or_learned(word, learned_freq).saturating_add(SLIP_YIELD_MARGIN);
+        // A bare contraction is as common as what it stands for: "dotn" is
+        // "don't" with two letters swapped, not "down".
+        let shown = contraction_display(word).map_or(0, |d| self.corpus_freq(&d.to_lowercase()));
+        let base = self.corpus_or_learned(word, learned_freq).max(shown).saturating_add(SLIP_YIELD_MARGIN);
         let touch = self.touch_model.read().unwrap();
         if self
             .trie
@@ -2368,15 +2468,26 @@ impl NlpEngine {
         prev_word: &str,
         current: &str,
     ) -> Option<String> {
+        let ctx = preceding.trim().to_lowercase();
+        let prev = prev_word.trim().to_lowercase();
+        let cur = current.trim().to_lowercase();
+        // A letter lost under the space bar is one mistake; a stray space and
+        // a wrong letter are two. So it goes before the guesses, though not
+        // before the two halves simply making a word.
+        if self.bigram_pair_score(&prev, &cur) == 0
+            && !self.expects_word_starting(&prev, &cur)
+            && self.trie.get_frequency(&format!("{prev}{cur}")).unwrap_or(0) < AUTOCOMMIT_MIN_FREQ
+        {
+            if let Some(word) = self.gap_letter_join(&ctx, &prev, &cur) {
+                return Some(word);
+            }
+        }
         if let Some(word) = self.merge_repair(prev_word, current) {
             return Some(word);
         }
-        let ctx = preceding.trim().to_lowercase();
         if ctx.is_empty() {
             return None;
         }
-        let prev = prev_word.trim().to_lowercase();
-        let cur = current.trim().to_lowercase();
         if prev.is_empty()
             || cur.is_empty()
             || !prev.chars().all(|c| c.is_alphabetic() || c == '\'')
@@ -2523,7 +2634,7 @@ impl NlpEngine {
         // Words below this unigram floor are junk-band or vanishingly rare:
         // they may be SUGGESTED but never auto-committed over the user's
         // typed text (same 150 convention as merge repair and the splitter).
-        let is_exact = self.trie.contains(&trimmed_lower);
+        let is_exact = self.is_known_word(&trimmed_lower);
         let has_internal_uppercase = trimmed.chars().skip(1).any(|c| c.is_uppercase());
         let mut candidates: Vec<RankedCandidate> = Vec::with_capacity(max_candidates);
 
@@ -3099,7 +3210,10 @@ impl NlpEngine {
                             word: formatted,
                             // "doona" collapsing to 60-band "dona" must not
                             // auto-commit: junk stays a suggestion.
-                            is_autocorrect: f >= AUTOCOMMIT_MIN_FREQ,
+                            // More than one letter over is drawn out on
+                            // purpose: "heyyy", "soonnn".
+                            is_autocorrect: f >= AUTOCOMMIT_MIN_FREQ
+                                && trimmed_lower.chars().count() <= word.chars().count() + 1,
                         });
                     }
                 }
@@ -3455,6 +3569,38 @@ impl NlpEngine {
                     std::cmp::Reverse(fc.frequency),
                 )
             });
+
+            // Between everyday words that are about as easy a slip, the sentence
+            // decides. A contraction in front stays there: pairs were counted
+            // without its apostrophe, so it always looks like the worse fit.
+            if !prev_word.is_empty() && !is_exact && sentence_goes_on(prev_word) {
+                const FITS_WELL: u8 = 120;
+                const FITS_BETTER: u8 = 45;
+                let everyday = |fc: &crate::trie::FuzzyCandidate| {
+                    let shown = contraction_display(&fc.word).map_or(0, |d| self.corpus_freq(&d.to_lowercase()));
+                    self.corpus_or_learned(&fc.word, fc.frequency).max(shown) >= 236 && cost(fc) <= 3
+                };
+                let front_can_yield = sorted_fuzzy.first().is_some_and(|fc| {
+                    everyday(fc) && !fc.word.contains('\'') && contraction_display(&fc.word).is_none()
+                });
+                if front_can_yield {
+                    let prev: String =
+                        prev_word.trim().to_lowercase().chars().filter(|c| c.is_alphabetic() || *c == '\'').collect();
+                    let front = self.follows(&prev, &sorted_fuzzy[0].word);
+                    let best = sorted_fuzzy
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, fc)| everyday(fc))
+                        .map(|(i, fc)| (self.follows(&prev, &fc.word), std::cmp::Reverse(i)))
+                        .max();
+                    if let Some((score, std::cmp::Reverse(i))) = best {
+                        if i > 0 && score >= FITS_WELL && score >= front.saturating_add(FITS_BETTER) {
+                            let fc = sorted_fuzzy.remove(i);
+                            sorted_fuzzy.insert(0, fc);
+                        }
+                    }
+                }
+            }
 
             for fc in &sorted_fuzzy {
                 if candidates.len() >= pool_cap {
@@ -3937,6 +4083,32 @@ impl NlpEngine {
             }
         }
 
+        if !is_exact && lookup_common_typo(&trimmed_lower).is_none() && lookup_shorthand(&trimmed_lower).is_none() {
+            let taught = if include_personal {
+                self.personal_correction_with_count(&trimmed_lower).map(|(w, _)| w.to_ascii_lowercase())
+            } else {
+                None
+            };
+            for c in candidates.iter_mut().filter(|c| c.is_autocorrect) {
+                let to = c.word.to_lowercase();
+                if taught.as_deref() != Some(to.as_str()) && self.looks_like_its_own_word(&trimmed_lower, &to) {
+                    c.is_autocorrect = false;
+                }
+            }
+        }
+
+        if !candidates.iter().any(|c| c.is_autocorrect) {
+            if let Some(word) = self.slip_the_sentence_explains(trimmed, prev_word, is_exact) {
+                let formatted = contraction_display(&word).map_or(word.clone(), str::to_string);
+                candidates.retain(|c| !c.word.eq_ignore_ascii_case(&formatted) && !c.word.eq_ignore_ascii_case(trimmed));
+                candidates.insert(0, RankedCandidate { word: formatted, is_autocorrect: true });
+                // What was typed stays within reach, as with any other correction.
+                let typed = RankedCandidate { word: trimmed.to_string(), is_autocorrect: false };
+                candidates.insert(candidates.len().min(2), typed);
+                candidates.truncate(max_candidates);
+            }
+        }
+
         SuggestionResult {
             query: query.to_string(),
             is_exact_match: is_exact,
@@ -3944,7 +4116,206 @@ impl NlpEngine {
         }
     }
 
+    /// Whether `word` (lower case) is a word: in the dictionary, learned, on
+    /// the list of real words the dictionary lacks, or one of those with an
+    /// apostrophe ending. See [`crate::known_words`].
+    pub fn is_known_word(&self, word: &str) -> bool {
+        self.trie.contains(word) || crate::known_words::contains(word) || self.is_possessive_of_known_word(word)
+    }
 
+    /// "app's", "mates'": the apostrophe takes a trip to another page, so
+    /// whoever typed one meant it. It used to be dropped ("the apps") or
+    /// changed the word ("shop's" -> "ship's"). "their's" is a misspelling.
+    fn is_possessive_of_known_word(&self, token: &str) -> bool {
+        const NEVER_POSSESSIVE: &[&str] = &["her", "our", "their", "your", "him", "them"];
+        let stem = ["'s", "'d", "'ll", "'ve", "'re"]
+            .iter()
+            .find_map(|ending| token.strip_suffix(ending))
+            .or_else(|| token.strip_suffix('\'').filter(|s| s.ends_with('s')));
+        stem.is_some_and(|s| {
+            s.chars().count() >= 3
+                && !s.contains('\'')
+                && !NEVER_POSSESSIVE.contains(&s)
+                && (self.trie.contains(s) || crate::known_words::contains(s))
+                && CONTRACTIONS.binary_search_by_key(&s, |&(k, _)| k).is_err()
+        })
+    }
+
+    /// Adds the words this keyboard's owner types that the dictionary lacks:
+    /// British spellings and [`crate::known_words::LOCAL_WORDS`]. Call it once
+    /// the dictionary is loaded. The frequency is high enough to complete,
+    /// glide and be corrected to, and below the 200 at which an unfinished
+    /// word may hold a correction back.
+    pub fn add_local_words(&mut self) {
+        const LOCAL_FREQ: u32 = 170;
+        let british = crate::british_spelling::AMERICAN_TO_BRITISH.iter().map(|&(_, b)| b);
+        for word in british.chain(crate::known_words::LOCAL_WORDS.iter().copied()) {
+            if !self.trie.contains(word) {
+                self.trie.insert(word, LOCAL_FREQ);
+            }
+        }
+    }
+
+    /// Whether `typed`, which the dictionary lacks, is likelier a word it
+    /// lacks than a slip of `to`: `to` is not an everyday word, and `typed` is
+    /// a regular form of a known word or differs from `to` by a letter no
+    /// finger would hit for it.
+    fn looks_like_its_own_word(&self, typed: &str, to: &str) -> bool {
+        const EVERYDAY: u32 = 236;
+        if to == typed
+            || !to.chars().all(char::is_alphabetic)
+            || self.corpus_freq(to) >= EVERYDAY
+            || self.corpus_freq(typed) > 0
+        {
+            return false;
+        }
+        let (t, w): (Vec<char>, Vec<char>) = (typed.chars().collect(), to.chars().collect());
+        // "admited" is "admitted" with a letter dropped, not "admit" + "ed".
+        let lost_a_double = w.len() == t.len() + 1
+            && (1..w.len()).any(|i| w[i] == w[i - 1] && w[..i] == t[..i] && w[i + 1..] == t[i..]);
+        if !lost_a_double
+            && regular_stems(typed, !is_adjacent_transposition(typed, to))
+                .iter()
+                .any(|s| s.chars().count() >= 4 && self.corpus_freq(s) >= 130)
+        {
+            return true;
+        }
+        if edit_count(typed, to) != 1 {
+            return false;
+        }
+        if t.len() == w.len() {
+            let at = (0..t.len()).find(|&i| t[i] != w[i]).unwrap_or(0);
+            return !Self::is_spatial_keyboard_neighbor(t[at], w[at]);
+        }
+        t.len() == w.len() + 1 && !inserted_letter_is_a_slip(typed, to)
+    }
+
+    /// How well `next` follows `prev`, whichever way a contraction in `prev`
+    /// was counted ("don't" or "dont").
+    fn follows(&self, prev: &str, next: &str) -> u8 {
+        let score = self.bigram_pair_score(prev, next);
+        if !prev.contains('\'') {
+            return score;
+        }
+        score.max(self.bigram_pair_score(&prev.replace('\'', ""), next))
+    }
+
+    /// Everyday words one slip away from `token`.
+    fn everyday_words_one_slip_from(&self, token: &str) -> Vec<String> {
+        const EVERYDAY: u32 = 236;
+        let mut found: Vec<String> = Vec::new();
+        if !token.is_ascii() || token.len() < 2 {
+            return found;
+        }
+        let touch = self.touch_model.read().unwrap();
+        let b = token.as_bytes();
+        let mut consider = |w: String| {
+            let shown = contraction_display(&w).map_or(0, |d| self.corpus_freq(&d.to_lowercase()));
+            if w != token && self.corpus_freq(&w).max(shown) >= EVERYDAY && !found.contains(&w) {
+                found.push(w);
+            }
+        };
+        for i in 0..=b.len() {
+            let (head, tail) = token.split_at(i);
+            for c in 'a'..='z' {
+                consider(format!("{head}{c}{tail}"));
+                if i < b.len() && c as u8 != b[i] && Self::slip_oracle(&touch, b[i] as char, c) {
+                    consider(format!("{head}{c}{}", &tail[1..]));
+                }
+            }
+            if i + 1 < b.len() {
+                consider(format!("{head}{}{}{}", b[i + 1] as char, b[i] as char, &tail[2..]));
+            }
+            if i < b.len() && b.len() > 2 {
+                let shorter = format!("{head}{}", &tail[1..]);
+                if inserted_letter_is_a_slip(token, &shorter) {
+                    consider(shorter);
+                }
+            }
+        }
+        found
+    }
+
+    /// A slip the word alone does not give away, and the sentence does: "tou"
+    /// is in the dictionary and "th" could be anything, but "are tou" and "in
+    /// th" leave one reading. The previous word has to know the pair well and
+    /// prefer it clearly.
+    fn slip_the_sentence_explains(&self, raw: &str, prev_word: &str, is_exact: bool) -> Option<String> {
+        const WELL_KNOWN_PAIR: u8 = 150;
+        const CLEAR_LEAD: u8 = 30;
+        // Capitals are initials and names.
+        if raw.len() < 2 || !raw.bytes().all(|c| c.is_ascii_lowercase()) {
+            return None;
+        }
+        // The sentence before says nothing about the first word of this one.
+        if !sentence_goes_on(prev_word) {
+            return None;
+        }
+        let listed = TWO_LETTER_SLIPS.contains(&raw) || THREE_LETTER_SLIPS.contains(&raw);
+        if (is_exact && !listed)
+            || (raw.len() == 2 && !listed)
+            || SHORT_WORDS_TO_KEEP.contains(&raw)
+            || crate::known_words::contains(raw)
+            || self.is_learned(raw)
+            || lookup_shorthand(raw).is_some()
+            || CONTRACTIONS.binary_search_by_key(&raw, |&(k, _)| k).is_ok()
+        {
+            return None;
+        }
+        let prev: String =
+            prev_word.trim().to_lowercase().chars().filter(|c| c.is_alphabetic() || *c == '\'').collect();
+        // After these it is as likely a name for something: "my hw", "my hsa".
+        const TAKES_A_NOUN: &[&str] = &["a", "an", "the", "my", "your", "our", "his", "her", "their", "this"];
+        if prev.is_empty() || (listed && TAKES_A_NOUN.contains(&prev.as_str())) {
+            return None;
+        }
+        let mut readings: Vec<(u8, String)> =
+            self.everyday_words_one_slip_from(raw).into_iter().map(|w| (self.follows(&prev, &w), w)).collect();
+        readings.sort_by(|a, b| b.0.cmp(&a.0));
+        let (score, word) = readings.first()?.clone();
+        if score < WELL_KNOWN_PAIR || self.is_rejected_correction(raw, &word) {
+            return None;
+        }
+        let mut rival = readings.get(1).map_or(0, |r| r.0);
+        // A longer word still being typed is a rival too, unless the fix keeps every letter.
+        if raw.len() >= 3 && !word.starts_with(raw) {
+            for (w, _) in self.trie.prefix_search(raw, 8) {
+                if w.len() > raw.len() && self.corpus_freq(&w) >= 200 {
+                    rival = rival.max(self.follows(&prev, &w));
+                }
+            }
+        }
+        (score >= rival.saturating_add(CLEAR_LEAD)).then_some(word)
+    }
+
+    /// The word a space bar hit cut in two: "cha ged" is "changed". Only the
+    /// letters right above the bar can be lost that way, and the word has to
+    /// be common and stand out.
+    fn gap_letter_join(&self, preceding: &str, prev: &str, cur: &str) -> Option<String> {
+        const MIN_FREQ: u32 = 200;
+        const CLEAR_LEAD: u32 = 15;
+        if !prev.chars().chain(cur.chars()).all(|c| c.is_ascii_lowercase()) || prev.len() + cur.len() < 3 {
+            return None;
+        }
+        let letters = self.touch_model.read().unwrap().as_ref().map(|m| m.letters_above_space());
+        let mut words: Vec<(u32, String)> = letters
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| vec!['c', 'v', 'b', 'n', 'm'])
+            .into_iter()
+            .filter_map(|letter| {
+                let word = format!("{prev}{letter}{cur}");
+                let shown = contraction_display(&word).map_or(0, |d| self.corpus_freq(&d.to_lowercase()));
+                let freq = self.corpus_freq(&word).max(shown);
+                (freq >= MIN_FREQ).then(|| (freq + u32::from(self.follows(preceding, &word)) / 4, word))
+            })
+            .collect();
+        words.sort_by(|a, b| b.0.cmp(&a.0));
+        let (score, word) = words.first()?;
+        if words.get(1).is_some_and(|(second, _)| second + CLEAR_LEAD > *score) {
+            return None;
+        }
+        Some(contraction_display(word).map_or_else(|| word.clone(), str::to_string))
+    }
 
 /// Check if two characters are physical spatial neighbors on standard layouts (QWERTY & Dvorak).
 /// Improves autocorrect accuracy by ~40% for misplaced tap slips.

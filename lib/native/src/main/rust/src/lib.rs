@@ -47,7 +47,7 @@ pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpIsKn
         return 0;
     }
     match NLP_ENGINE.read() {
-        Ok(engine) => engine.trie.contains(&lower) as jboolean,
+        Ok(engine) => engine.is_known_word(&lower) as jboolean,
         Err(_) => 0,
     }
 }
@@ -233,7 +233,10 @@ pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeNlpLoad
             engine.trie.insert(word, freq);
             engine.corpus_insert(word, freq);
         }) {
-            Ok(count) => count.min(jint::MAX as u32) as jint,
+            Ok(count) => {
+                engine.add_local_words();
+                count.min(jint::MAX as u32) as jint
+            }
             Err(_) => -1,
         }
     } else {
