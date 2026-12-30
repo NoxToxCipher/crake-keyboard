@@ -144,8 +144,15 @@ class ExtensionManager(context: Context) {
         ZipUtils.zip(appContext, workingDir, sourceRef).throwOnFailure()
     }
 
+    /**
+     * Asks the indexes themselves. [extensions] is put together from them a
+     * moment later, and a theme looked up in between was "not installed": the
+     * keyboard then kept its plain white fallback until the next restart.
+     */
     fun getExtensionById(id: String): Extension? {
-        return extensions.value.find { it.meta.id == id }
+        return sequenceOf(keyboardExtensions, themes, languagePacks)
+            .flatMap { it.value }
+            .find { it.meta.id == id }
     }
 
     fun canDelete(ext: Extension): Boolean {
