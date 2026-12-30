@@ -16,6 +16,11 @@
 
 package dev.patrickgold.florisboard.ime.text.keyboard
 
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.patrickgold.florisboard.R
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
@@ -824,25 +829,22 @@ fun TextKeyboardLayout(
             }
         }
     }
-        val infiniteTransition = rememberInfiniteTransition(label = "FretPulseTransition")
-        val fretCyanPulseAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.90f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "FretCyanPulseAlpha"
-        )
-        val pulseSpread by infiniteTransition.animateFloat(
-            initialValue = 0.10f,
-            targetValue = 0.38f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "FretPulseSpread"
-        )
+        // Breathes only while the keyboard is on screen. It is never taken out of
+        // the composition when it hides, so an endless transition went on
+        // drawing the lines all day, unseen.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val fretBreath = remember { Animatable(0f) }
+        LaunchedEffect(lifecycleOwner) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // One endless animation: with animations switched off in Android each step
+                // of a loop ends at once, and the lines flickered.
+                fretBreath.snapTo(0f)
+                fretBreath.animateTo(
+                    1f,
+                    infiniteRepeatable(tween(durationMillis = 2800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                )
+            }
+        }
 
         // Authentic BlackBerry 10 Dual-Tone Metallic Fret Lines (Centered perfectly between rows on all pages)
         // Easter Egg: Quantum Core Power Surge when plugged into power!
@@ -960,8 +962,8 @@ fun TextKeyboardLayout(
                         // phase only: each animation frame redraws this 1dp
                         // line without recomposing the keyboard body.
                         .drawBehind {
-                            val pulseAlpha = fretCyanPulseAlpha
-                            val spread = pulseSpread
+                            val pulseAlpha = 0.35f + 0.55f * fretBreath.value
+                            val spread = 0.10f + 0.28f * fretBreath.value
                             val leftCore = (0.5f - spread).coerceAtLeast(0.05f)
                             val rightCore = (0.5f + spread).coerceAtMost(0.95f)
                             val leftFade = (leftCore - 0.12f).coerceAtLeast(0f)
