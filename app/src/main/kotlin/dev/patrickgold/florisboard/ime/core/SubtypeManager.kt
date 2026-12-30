@@ -96,10 +96,12 @@ class SubtypeManager(context: Context) {
      * @return The active subtype or null, if the subtype list is empty or no new active subtype
      *  could be determined.
      */
-    private fun evaluateActiveSubtype(list: List<Subtype>) = scope.launch {
+    private suspend fun evaluateActiveSubtype(list: List<Subtype>) {
         val activeSubtypeId = prefs.localization.activeSubtypeId.get()
         val subtype = list.find { it.id == activeSubtypeId } ?: list.firstOrNull() ?: Subtype.DEFAULT
-        if (subtype.id != activeSubtypeId) {
+        // The list is empty until the settings are in, and that is no reason to
+        // forget which language was chosen.
+        if (list.isNotEmpty() && subtype.id != activeSubtypeId) {
             prefs.localization.activeSubtypeId.set(subtype.id)
         }
         activeSubtype = subtype
@@ -195,7 +197,7 @@ class SubtypeManager(context: Context) {
                 }
             }
             persistNewSubtypeList(newSubtypeList)
-            evaluateActiveSubtype(newSubtypeList)
+            scope.launch { evaluateActiveSubtype(newSubtypeList) }
         }
     }
 

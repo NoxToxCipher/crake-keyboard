@@ -1043,7 +1043,10 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
                     }
                 }
 
-                val arrangement = QuickActionJsonConfig.decodeFromString<QuickActionArrangement>(entry.rawValue)
+                // One value that cannot be read must not take every other setting with it.
+                val arrangement = runCatching {
+                    QuickActionJsonConfig.decodeFromString<QuickActionArrangement>(entry.rawValue)
+                }.getOrNull() ?: return entry.reset()
                 var newArrangement = arrangement.copy(
                     stickyAction = arrangement.stickyAction?.let{ migrateAction(it) },
                     dynamicActions = arrangement.dynamicActions.map { migrateAction(it) },

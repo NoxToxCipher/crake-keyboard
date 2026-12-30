@@ -33,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -117,6 +118,11 @@ class ClipboardManager(
                 // anywhere on the device); it only writes a MutableStateFlow (thread-safe from
                 // any thread, and Compose collectAsState observes on any thread), so the former
                 // withContext(Dispatchers.Main) hop just forced that work onto the UI thread.
+                //
+                // Not before the saved settings are in: the history is cut to the
+                // limit on arrival, and the default of 20 deleted what a higher
+                // one had kept.
+                this@ClipboardManager.appContext.preferenceStoreLoaded.first { it }
                 clipHistoryDao?.getAllAsFlow()?.collect { items ->
                     updateHistory(items)
                 }

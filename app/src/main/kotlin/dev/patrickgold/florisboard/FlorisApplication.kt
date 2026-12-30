@@ -55,6 +55,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.florisboard.lib.kotlin.io.deleteContentsRecursively
 import org.florisboard.lib.kotlin.tryOrNull
 import org.florisboard.libnative.FlorisNative
+import java.io.File
 import java.lang.ref.WeakReference
 
 /**
@@ -96,7 +97,8 @@ class FlorisApplication : Application() {
                 context = this,
                 isFloggingEnabled = BuildConfig.DEBUG,
                 flogTopics = LogTopic.ALL,
-                flogLevels = Flog.LEVEL_ALL,
+                // Debug and info lines name keys, coordinates and looked-up words.
+                flogLevels = Flog.LEVEL_ERROR or Flog.LEVEL_WARNING,
                 flogOutputs = Flog.OUTPUT_CONSOLE,
             )
             CrashUtility.install(this)
@@ -122,10 +124,18 @@ class FlorisApplication : Application() {
 
         // 1. Initialize Datastore preferences immediately
         scope.launch(Dispatchers.IO) {
+            // If the file cannot be read, everything not reached yet takes its
+            // default, and the next change saves that over it. Keep what was there.
+            val file = File(dataDir, "jetpref_datastore/${FlorisPreferenceModel.NAME}.jetpref")
+            val saved = tryOrNull { file.takeIf { it.exists() }?.readBytes() }
             val result = FlorisPreferenceStore.initAndroid(
                 context = this@FlorisApplication,
                 datastoreName = FlorisPreferenceModel.NAME,
             )
+            if (result.isFailure && saved != null) {
+                Log.e("CrakeStartup", "saved settings could not be read", result.exceptionOrNull())
+                tryOrNull { File(filesDir, "settings.unreadable").writeBytes(saved) }
+            }
             preferenceStoreLoaded.value = true
         }
 
