@@ -209,10 +209,18 @@
     },
     "~right": {
       "main": {
-        "code": 44,
-        "label": ","
+        "code": 63,
+        "label": "?"
       },
       "relevant": [
+        {
+          "code": -255,
+          "label": ".com"
+        },
+        {
+          "code": 44,
+          "label": ","
+        },
         {
           "code": 38,
           "label": "&"
@@ -282,54 +290,6 @@
         {
           "code": 33,
           "label": "!"
-        },
-        {
-          "code": 63,
-          "label": "?"
-        }
-      ]
-    },
-    ".": {
-      "main": {
-        "code": -255,
-        "label": ".com"
-      },
-      "relevant": [
-        {
-          "code": -255,
-          "label": ".org"
-        },
-        {
-          "code": -255,
-          "label": ".net"
-        },
-        {
-          "code": -255,
-          "label": ".io"
-        },
-        {
-          "code": -255,
-          "label": ".ai"
-        },
-        {
-          "code": -255,
-          "label": ".eth"
-        },
-        {
-          "code": -255,
-          "label": ".app"
-        },
-        {
-          "code": -255,
-          "label": ".gov"
-        },
-        {
-          "code": -255,
-          "label": ".edu"
-        },
-        {
-          "code": -255,
-          "label": ".co"
         }
       ]
     }
