@@ -51,7 +51,9 @@ import dev.patrickgold.florisboard.R
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.app.island.CrakeDynamicIslandOverlay
 import dev.patrickgold.florisboard.editorInstance
+import dev.patrickgold.florisboard.ime.keyboard.EggRule
 import dev.patrickgold.florisboard.ime.keyboard.FlorisImeSizing
+import dev.patrickgold.florisboard.ime.keyboard.eggProbe
 import dev.patrickgold.florisboard.ime.nlp.NlpInlineAutofill
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionButton
 import dev.patrickgold.florisboard.ime.smartbar.quickaction.QuickActionsRow
@@ -311,9 +313,7 @@ private fun SmartbarMainRow(modifier: Modifier = Modifier) {
                         .aspectRatio(1f),
                 )
             }
-            BatteryIndicatorWidget(
-                modifier = Modifier.padding(end = 4.dp)
-            )
+            BatteryIndicatorWidget()
         }
     }
 
@@ -415,9 +415,7 @@ private fun SmartbarSecondaryRow(modifier: Modifier = Modifier) {
 // equality check. Longest key is 11 chars, so a 24-char tail is exact-equivalent to
 // scanning the whole buffer while avoiding a full-buffer lowercase() per character.
 private val BATTERY_KEYS = listOf("battery", "batteries", "supercharge", "overcharge", "power", "charge")
-private val BATTERY_KEY_SUFFIXES = BATTERY_KEYS.flatMap { listOf(it, "$it ") }
-private val BATTERY_KEY_SET = BATTERY_KEYS.toHashSet()
-private const val BATTERY_TAIL_WINDOW = 24
+private val BatteryRule = EggRule(BATTERY_KEYS)
 
 @Composable
 fun BatteryIndicatorWidget(modifier: Modifier = Modifier) {
@@ -427,14 +425,14 @@ fun BatteryIndicatorWidget(modifier: Modifier = Modifier) {
     val activeContent by editorInstance.activeContentFlow.collectAsState()
 
     var overchargeTriggerTime by remember { mutableStateOf(0L) }
+    val previousLength = remember { intArrayOf(-1) }
     LaunchedEffect(activeContent) {
-        val raw = activeContent.textBeforeSelection
-        val tb = (if (raw.length <= BATTERY_TAIL_WINDOW) raw else raw.substring(raw.length - BATTERY_TAIL_WINDOW)).lowercase()
-        val composing = activeContent.composingText
-        val matched = BATTERY_KEY_SUFFIXES.any { tb.endsWith(it) } ||
-            (composing.length <= 16 && BATTERY_KEY_SET.contains(composing.lowercase()))
-        if (matched) {
+        val textBefore = activeContent.textBeforeSelection
+        val probe = eggProbe(textBefore, previousLength[0])
+        previousLength[0] = textBefore.length
+        if (BatteryRule.matches(probe) &&
             prefs.easterEggs.fire(dev.patrickgold.florisboard.ime.keyboard.EasterEgg.BATTERY_OVERCHARGE)
+        ) {
             overchargeTriggerTime = System.currentTimeMillis()
         }
     }
