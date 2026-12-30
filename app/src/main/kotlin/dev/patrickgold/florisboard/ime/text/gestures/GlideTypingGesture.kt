@@ -102,6 +102,17 @@ class GlideTypingGesture {
                     kotlin.math.abs(diffX) < 0.65f * kotlin.math.abs(diffY) &&
                     dist < keySize * 4f
 
+            /**
+             * Whether a finished stroke is a word flick made too slowly for
+             * [isUpwardFlickStroke], which had to let it become a glide:
+             * short, straight and straight up. Such a stroke crosses two keys
+             * at most and as a glide typed a word nobody meant.
+             */
+            internal fun isLateWordFlick(dxDp: Float, dyDp: Float, pathDp: Float, ageMs: Long): Boolean =
+                ageMs <= 300L && dyDp in -85f..-22f &&
+                    kotlin.math.abs(dxDp) < 0.25f * kotlin.math.abs(dyDp) &&
+                    pathDp <= 1.15f * kotlin.math.hypot(dxDp, dyDp)
+
             // Bounds the recorded gesture path; matches the manager's cap so
             // a never-lifted pointer cannot grow the buffer without limit.
             private const val MAX_GESTURE_POINTS = 4096
@@ -228,6 +239,21 @@ class GlideTypingGesture {
                 }
                 else -> return false
             }
+        }
+
+        /** Whether the stroke that [event] ends is a slow word flick. See [Companion.isLateWordFlick]. */
+        fun isLateWordFlick(event: MotionEvent): Boolean {
+            val index = event.findPointerIndex(pointerId)
+            val start = pointerData.positions.firstOrNull()
+            if (index < 0 || start == null) return false
+            val end = Position(event.getX(index), event.getY(index), event.eventTime)
+            val path = (pointerData.positions + end).zipWithNext { a, b -> a.dist(b) }.sum()
+            return isLateWordFlick(
+                dxDp = ViewUtils.px2dp(end.x - start.x),
+                dyDp = ViewUtils.px2dp(end.y - start.y),
+                pathDp = ViewUtils.px2dp(path),
+                ageMs = end.timestamp - start.timestamp,
+            )
         }
 
         fun registerListener(listener: Listener) {

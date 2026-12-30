@@ -22,6 +22,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.patrickgold.florisboard.R
+import dev.patrickgold.florisboard.ime.keyboard.EggRule
+import dev.patrickgold.florisboard.ime.keyboard.eggProbe
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
@@ -162,13 +164,13 @@ private val bbTriggerKeys = listOf(
     "blackberry key2", "rim blackberry"
 )
 private val eclectusKeysHoisted = listOf("eclectus", "ecky", "eckies", "roratus")
-private val sunConureKeysHoisted = listOf("sun conure", "sunconure", "conure")
+private val sunConureKeysHoisted = listOf("sun conure", "sun conures", "sunconure", "conure", "conures")
 private val soccerKeysHoisted = listOf("soccer", "football", "futbol")
 private val rainKeysHoisted = listOf("rain", "rainy", "raining", "rainfall", "rainstorm")
 private val mangoKeysHoisted = listOf("mango", "mangoes", "mangos")
 private val chiefKeysHoisted = listOf("halo", "chief", "masterchief", "master chief", "117", "spartan", "cortana")
-private val skateKeysHoisted = listOf("rink", "skating", "iceskating", "ice skating", "skate", "figure skating")
-private val berryKeysHoisted = listOf("berry", "berries", "strawberry", "blueberry", "raspberry", "blackberry")
+private val skateKeysHoisted = listOf("rink", "skating", "iceskating", "ice skating", "skate", "skates", "figure skating")
+private val berryKeysHoisted = listOf("berry", "berries", "strawberry", "strawberries", "blueberry", "blueberries", "raspberry", "raspberries", "blackberry", "blackberries")
 private val fullTwKeysHoisted = listOf("tribalwars", "tribal wars", "tribal_wars")
 private val shortTwKeysHoisted = listOf("tw")
 private val bawenKeysHoisted = listOf("bawen")
@@ -176,7 +178,7 @@ private val pubgKeysHoisted = listOf("pubg", "airdrop", "pochinki", "chicken din
 private val luciaKeysHoisted = listOf("lucia")
 private val dukuKeysHoisted = listOf("duku", "langsat", "longkong")
 private val carKeysHoisted = listOf("drive", "car", "driving", "cars", "driver", "drives", "drove", "aston martin", "aston")
-private val bb8KeysHoisted = listOf("bb-8", "bb8", "star wars", "starwars", "astromech", "droid")
+private val bb8KeysHoisted = listOf("bb-8", "bb8", "star wars", "starwars", "astromech", "droid", "droids")
 // Vader's blade is red and only red. Saying "lightsaber" runs the other
 // three in turn, which is the point of the trick.
 private val vaderKeysHoisted = listOf("darth vader", "vader", "sith", "darth")
@@ -195,31 +197,21 @@ private val regularTrainKeysHoisted = listOf("train", "trains", "choo choo", "ch
 private val louieKeysHoisted = listOf("louie", "pitty", "pitbull", "red nose", "rednose", "red nose pitty")
 private val fullAiKeysHoisted = listOf("artificial intelligence", "irobot", "i, robot", "ns5", "ns-5", "sonny", "viki", "three laws")
 private val shortAiKeysHoisted = listOf("ai")
-private val androidKeysHoisted = listOf("android", "bugdroid", "green dude", "google android", "apk")
+private val androidKeysHoisted = listOf("android", "androids", "bugdroid", "green dude", "google android", "apk")
 private val loveKeysHoisted = listOf("i love you", "iloveyou", "love you", "i <3 you", "i love u")
 private val xboxKeysHoisted = listOf("xbox", "xbox 360", "series x", "series s", "xbox one", "game pass", "achievement unlocked", "gamertag", "majornelson")
-private val hiddenKeysHoisted = listOf("hidden", "assassin", "hooded figure", "ninja")
+private val hiddenKeysHoisted = listOf("hidden", "assassin", "assassins", "hooded figure", "ninja")
 private val serenityKeysHoisted = listOf(
                 "serenity", "zen garden",
                 "stressed", "stress", "sad", "depressed", "anxious",
                 "anxiety", "overwhelmed", "unhappy",
             )
-private val sniperKeysHoisted = listOf("snipe", "snipes", "sniper", "sniped", "sniping", "headshot", "360 noscope", "awp")
+private val sniperKeysHoisted = listOf("snipe", "snipes", "sniper", "snipers", "sniped", "sniping", "headshot", "360 noscope", "awp")
 private val thorKeysHoisted = listOf("thor", "mjolnir", "god of thunder", "asgard", "odinson")
-private val mushuKeysHoisted = listOf("mushu", "mulan", "mulsn", "cri-kee", "dishonor on your cow", "dragon", "great stone dragon")
+private val mushuKeysHoisted = listOf("mushu", "mulan", "mulsn", "cri-kee", "dishonor on your cow", "dragon", "dragons", "great stone dragon")
 private val goKartKeysHoisted = listOf("go-kart", "gokart", "kart", "karting", "go kart", "gokarts", "karts", "go-karts", "go karts", "kartings")
 private val ramKeysHoisted = listOf("ram", "rams", "battering ram", "batteringram")
 
-// Easter-egg matcher engine. Every trigger phrase and delimiter is a compile-time
-// constant, so the concrete strings each matcher tests (`"$k$d"`, `"$it "`, `" $k$d"`,
-// …) are precomputed ONCE here instead of being re-interpolated on every keystroke
-// (~1,750 String allocations per character in the old per-key×per-delimiter loops).
-// A differential oracle (utils/perf-proof/EasterEggScanOracle.java, 114M decisions
-// across all 38 groups) proves these are decision-identical to the old expressions.
-// Two collapses used, both verified: (1) every delimiter list contains " ", so
-// `(comp == k && d == " ")` / `(comp == k && (d.isEmpty() || d == " "))` reduce to
-// `comp in keySet`; (2) the ignoreCase=true variants are no-ops because tb/comp are
-// pre-lowercased and all keys are lowercase.
 // Off-UI-thread sink for FlorisNative.recordTouchHit. That call takes the native
 // NLP_ENGINE write lock and blocks until in-flight suggest/glide reads drain — measured
 // avg 376us / worst 1.65ms if done on the UI thread (perf_review_bench lock-stall test).
@@ -231,85 +223,49 @@ private val touchHitExecutor: java.util.concurrent.ExecutorService =
         Thread(r, "crake-touchhit").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
 
-private val eggPreStd = listOf(" ", "\n")
-private val eggPreQuote = listOf(" ", "\n", "\"", "'")
-private val eggSuffix2 = listOf("", " ")
-private val eggSuffix4 = listOf("", " ", ".", "!")
-private val eggSuffix6 = listOf("", " ", ".", "!", ",", "?")
-private val eggSuffixLove = listOf("", " ", ".", "!", ",", "?", "❤️", "🌹")
+private val eclectusRule = EggRule(eclectusKeysHoisted)
+private val sunConureRule = EggRule(sunConureKeysHoisted)
+private val soccerRule = EggRule(soccerKeysHoisted)
+private val bb8Rule = EggRule(bb8KeysHoisted)
+private val vaderRule = EggRule(vaderKeysHoisted)
+private val saberRule = EggRule(saberKeysHoisted)
+private val mangoRule = EggRule(mangoKeysHoisted)
+private val skateRule = EggRule(skateKeysHoisted)
+private val berryRule = EggRule(berryKeysHoisted)
+private val bawenRule = EggRule(bawenKeysHoisted)
+private val pubgRule = EggRule(pubgKeysHoisted)
+private val luciaRule = EggRule(luciaKeysHoisted)
+private val dukuRule = EggRule(dukuKeysHoisted)
+private val murmurRule = EggRule(murmurKeysHoisted)
+private val fullTwRule = EggRule(fullTwKeysHoisted)
+private val sundaeRule = EggRule(sundaeKeysHoisted)
+private val louieRule = EggRule(louieKeysHoisted)
+private val fullAiRule = EggRule(fullAiKeysHoisted)
+private val androidRule = EggRule(androidKeysHoisted)
+private val loveRule = EggRule(loveKeysHoisted, endings = listOf("❤️", "🌹"))
+private val eggWordRule = EggRule(listOf("egg", "eggs"))
+private val sunConureKeyRule = EggRule(listOf("sun conure", "sun conures", "sunconure", "sun con ure"))
 
-/** endsWith(key+suffix) for any (key, suffix), or comp == key. Covers the bare-suffix groups. */
-private class EggSuffixRule(keys: List<String>, suffixes: List<String>) {
-    private val endsWith: List<String> = ArrayList<String>(keys.size * suffixes.size).apply {
-        for (k in keys) for (s in suffixes) add(k + s)
-    }
-    private val compSet: Set<String> = HashSet(keys)
-    fun matches(tb: String, comp: String): Boolean {
-        for (e in endsWith) if (tb.endsWith(e)) return true
-        return compSet.contains(comp)
-    }
-}
-
-/** Word-boundary groups: tb == key+delim, or endsWith(prefix+key+delim), or comp == key. */
-private class EggBoundaryRule(keys: List<String>, delims: List<String>, compMatches: Boolean, prefixes: List<String>) {
-    private val equalsSet: HashSet<String> = HashSet()
-    private val endsWith: ArrayList<String> = ArrayList()
-    private val compSet: Set<String> = if (compMatches) HashSet(keys) else emptySet()
-    init {
-        for (k in keys) for (d in delims) {
-            equalsSet.add(k + d)
-            for (p in prefixes) endsWith.add(p + k + d)
-        }
-    }
-    fun matches(tb: String, comp: String): Boolean {
-        if (equalsSet.contains(tb)) return true
-        for (e in endsWith) if (tb.endsWith(e)) return true
-        return compSet.contains(comp)
-    }
-}
-
-private val eclectusRule = EggSuffixRule(eclectusKeysHoisted, eggSuffix2)
-private val sunConureRule = EggSuffixRule(sunConureKeysHoisted, eggSuffix2)
-private val soccerRule = EggSuffixRule(soccerKeysHoisted, eggSuffix2)
-private val bb8Rule = EggSuffixRule(bb8KeysHoisted, eggSuffix2)
-private val vaderRule = EggSuffixRule(vaderKeysHoisted, eggSuffix2)
-private val saberRule = EggSuffixRule(saberKeysHoisted, eggSuffix2)
-private val mangoRule = EggSuffixRule(mangoKeysHoisted, eggSuffix2)
-private val skateRule = EggSuffixRule(skateKeysHoisted, eggSuffix2)
-private val berryRule = EggSuffixRule(berryKeysHoisted, eggSuffix2)
-private val bawenRule = EggSuffixRule(bawenKeysHoisted, eggSuffix4)
-private val pubgRule = EggSuffixRule(pubgKeysHoisted, eggSuffix4)
-private val luciaRule = EggSuffixRule(luciaKeysHoisted, eggSuffix4)
-private val dukuRule = EggSuffixRule(dukuKeysHoisted, eggSuffix4)
-private val murmurRule = EggSuffixRule(murmurKeysHoisted, eggSuffix4)
-private val fullTwRule = EggSuffixRule(fullTwKeysHoisted, eggSuffix6)
-private val sundaeRule = EggSuffixRule(sundaeKeysHoisted, eggSuffix6)
-private val louieRule = EggSuffixRule(louieKeysHoisted, eggSuffix6)
-private val fullAiRule = EggSuffixRule(fullAiKeysHoisted, eggSuffix6)
-private val androidRule = EggSuffixRule(androidKeysHoisted, eggSuffix6)
-private val loveRule = EggSuffixRule(loveKeysHoisted, eggSuffixLove)
-private val eggWordRule = EggSuffixRule(listOf("egg"), eggSuffix2)
-
-private val rainRule = EggBoundaryRule(rainKeysHoisted, triggerDelimitersWithEmpty, true, eggPreStd)
-private val chiefRule = EggBoundaryRule(chiefKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val shortTwRule = EggBoundaryRule(shortTwKeysHoisted, triggerDelimiters, false, eggPreStd)
-private val carRule = EggBoundaryRule(carKeysHoisted, triggerDelimiters, false, eggPreQuote)
-private val cryptoRule = EggBoundaryRule(cryptoKeysHoisted, triggerDelimitersWithEmpty, true, eggPreStd)
-private val lunaRule = EggBoundaryRule(lunaKeysHoisted, triggerDelimitersWithEmpty, true, eggPreStd)
-private val nobleTrainRule = EggBoundaryRule(nobleTrainKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val regularTrainRule = EggBoundaryRule(regularTrainKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val shortAiRule = EggBoundaryRule(shortAiKeysHoisted, triggerDelimiters, false, eggPreStd)
-private val xboxRule = EggBoundaryRule(xboxKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val hiddenRule = EggBoundaryRule(hiddenKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val serenityRule = EggBoundaryRule(serenityKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val sniperRule = EggBoundaryRule(sniperKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val thorRule = EggBoundaryRule(thorKeysHoisted, triggerDelimiters, true, eggPreStd)
-private val mushuRule = EggBoundaryRule(mushuKeysHoisted, triggerDelimitersWithEmpty, true, eggPreStd)
-private val goKartRule = EggBoundaryRule(goKartKeysHoisted, triggerDelimitersWithEmpty, true, eggPreStd)
-private val licoriceRule = EggBoundaryRule(listOf("licorice"), triggerDelimitersWithEmpty, true, eggPreStd)
-private val pokeBankRule = EggBoundaryRule(listOf("pokemon bank", "pokebank"), triggerDelimitersWithEmpty, true, eggPreStd)
-private val ramRule = EggBoundaryRule(ramKeysHoisted, triggerDelimiters, false, eggPreQuote)
-private val bbRule = EggBoundaryRule(bbTriggerKeys, triggerDelimitersWithEmpty, true, eggPreStd)
+private val rainRule = EggRule(rainKeysHoisted)
+private val chiefRule = EggRule(chiefKeysHoisted)
+private val shortTwRule = EggRule(shortTwKeysHoisted)
+private val carRule = EggRule(carKeysHoisted)
+private val cryptoRule = EggRule(cryptoKeysHoisted)
+private val lunaRule = EggRule(lunaKeysHoisted)
+private val nobleTrainRule = EggRule(nobleTrainKeysHoisted)
+private val regularTrainRule = EggRule(regularTrainKeysHoisted)
+private val shortAiRule = EggRule(shortAiKeysHoisted)
+private val xboxRule = EggRule(xboxKeysHoisted)
+private val hiddenRule = EggRule(hiddenKeysHoisted)
+private val serenityRule = EggRule(serenityKeysHoisted)
+private val sniperRule = EggRule(sniperKeysHoisted)
+private val thorRule = EggRule(thorKeysHoisted)
+private val mushuRule = EggRule(mushuKeysHoisted)
+private val goKartRule = EggRule(goKartKeysHoisted)
+private val licoriceRule = EggRule(listOf("licorice"))
+private val pokeBankRule = EggRule(listOf("pokemon bank", "pokebank"))
+private val ramRule = EggRule(ramKeysHoisted)
+private val bbRule = EggRule(bbTriggerKeys)
 
 @Composable
 fun TextKeyboardLayout(
@@ -576,7 +532,6 @@ fun TextKeyboardLayout(
         val debugShowTouchBoundaries by prefs.devtools.showKeyTouchBoundaries.collectAsState()
         val flickPredictionsEnabled by prefs.glide.flickPredictionsEnabled.collectAsState()
         val adaptiveHitboxEnabled by prefs.keyboard.adaptiveHitboxExpansion.collectAsState()
-        var isEasterEggActive by remember { mutableStateOf(false) }
 
         var eclectusFlightTriggerTime by remember { mutableStateOf(0L) }
         var sunConureFlightTriggerTime by remember { mutableStateOf(0L) }
@@ -631,176 +586,162 @@ fun TextKeyboardLayout(
         var flickPredictions by remember { mutableStateOf(emptyMap<Char, String>()) }
         LaunchedEffect(editorInstance, flickPredictionsEnabled, adaptiveHitboxEnabled) {
             val scope = this
+            var previousLength = -1
             editorInstance.activeContentFlow.collect { activeContent ->
                 val textBefore = activeContent.textBeforeSelection
+                val probe = eggProbe(textBefore, previousLength)
+                previousLength = textBefore.length
                 val composing = activeContent.composingText
-                if ((textBefore.endsWith("egg", ignoreCase = true) || composing.equals("egg", ignoreCase = true) ||
-                        textBefore.endsWith(" egg", ignoreCase = true) || textBefore.endsWith("egg ", ignoreCase = true)) &&
-                    prefs.easterEggs.fire(EasterEgg.EGG_WORD)
-                ) {
-                    isEasterEggActive = true
-                    scope.launch {
-                        kotlinx.coroutines.delay(10_000L)
-                        isEasterEggActive = false
-                    }
-                }
-
                 // Bounded scan: no trigger phrase exceeds 24 characters, so the last 64 are
                 // exact-equivalent for every endsWith/equality matcher below while keeping
                 // per-keystroke cost O(1) instead of O(text window).
                 val tb = textBefore.takeLast(64).lowercase()
                 val comp = composing.lowercase()
-                // Egg scan via the branch's file-level rule engine (item 2: EggSuffixRule /
-                // EggBoundaryRule) — decision-identical to the old interpolation loops
-                // (utils/perf-proof/EasterEggScanOracle.java, 114M decisions) with zero per-keystroke
-                // allocation. Kept over main's equivalent per-trigger `.any {}` key hoists (de-dup).
-                if (eclectusRule.matches(tb, comp)) {
+                if (eclectusRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.ECLECTUS_FLIGHT)) eclectusFlightTriggerTime = System.currentTimeMillis()
             }
-            if (sunConureRule.matches(tb, comp)) {
+            if (sunConureRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SUN_CONURE_FLIGHT)) sunConureFlightTriggerTime = System.currentTimeMillis()
             }
-            if (soccerRule.matches(tb, comp)) {
+            if (soccerRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SOCCER_ROLL)) soccerRollTriggerTime = System.currentTimeMillis()
             }
-            if (bb8Rule.matches(tb, comp)) {
+            if (bb8Rule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.BB8_ROLL)) bb8RollTriggerTime = System.currentTimeMillis()
             }
-            if (vaderRule.matches(tb, comp)) {
+            if (vaderRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LIGHTSABER)) {
                     lightsaberIsCycle = false
                     lightsaberTriggerTime = System.currentTimeMillis()
                 }
             }
-            if (saberRule.matches(tb, comp)) {
+            if (saberRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LIGHTSABER)) {
                     lightsaberIsCycle = true
                     lightsaberTriggerTime = System.currentTimeMillis()
                 }
             }
-            if (rainRule.matches(tb, comp)) {
+            if (rainRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SPACE_RAIN)) spaceRainTriggerTime = System.currentTimeMillis()
             }
-            if (mangoRule.matches(tb, comp)) {
+            if (mangoRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.MANGO_PULSE)) mangoPulseTriggerTime = System.currentTimeMillis()
             }
-            if (chiefRule.matches(tb, comp)) {
+            if (chiefRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.MASTER_CHIEF_RUN)) masterChiefRunTriggerTime = System.currentTimeMillis()
             }
-            if (skateRule.matches(tb, comp)) {
+            if (skateRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.ICE_SKATE_SWIRL)) iceSkateSwirlTriggerTime = System.currentTimeMillis()
             }
-            if (berryRule.matches(tb, comp)) {
+            if (berryRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.BERRIES_FLOW)) berriesFlowTriggerTime = System.currentTimeMillis()
             }
-            if (fullTwRule.matches(tb, comp) || shortTwRule.matches(tb, comp)) {
+            if (fullTwRule.matches(probe) || shortTwRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.TRIBAL_WARS)) tribalwarsTriggerTime = System.currentTimeMillis()
             }
-            if (bawenRule.matches(tb, comp)) {
+            if (bawenRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.BAWEN_CAT)) bawenCatTriggerTime = System.currentTimeMillis()
             }
-            if (pubgRule.matches(tb, comp)) {
+            if (pubgRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.PUBG_PARACHUTE)) pubgParachuteTriggerTime = System.currentTimeMillis()
             }
-            if (luciaRule.matches(tb, comp)) {
+            if (luciaRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LUCIA_BOBA)) luciaBobaTriggerTime = System.currentTimeMillis()
             }
-            if (dukuRule.matches(tb, comp)) {
+            if (dukuRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.DUKU_FRUIT)) dukuFruitTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for car so words like 'card', 'care', 'cart' never trigger it!
-            if (comp.isEmpty() && carRule.matches(tb, comp)) {
+            if (comp.isEmpty() && carRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.CAR_DRIVE)) carDriveTriggerTime = System.currentTimeMillis()
             }
-            if (cryptoRule.matches(tb, comp)) {
+            if (cryptoRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.CRYPTO_ROCKET)) cryptoRocketTriggerTime = System.currentTimeMillis()
             }
-            if (murmurRule.matches(tb, comp)) {
+            if (murmurRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.MURMUR_FLOCK)) murmurFlockTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for LUNA/UST so words like 'just', 'must', 'dust' never trigger it!
-            if (lunaRule.matches(tb, comp)) {
+            if (lunaRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LUNA_CRASH)) lunaCrashTriggerTime = System.currentTimeMillis()
             }
-            if (sundaeRule.matches(tb, comp)) {
+            if (sundaeRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SUNDAE)) sundaeTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for train so 'training', 'strain' never trigger it!
-            if (nobleTrainRule.matches(tb, comp)) {
+            if (nobleTrainRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.NOBLE_TRAIN)) {
                     isNobleTrainMode = true
                     trainTriggerTime = System.currentTimeMillis()
                 }
-            } else if (regularTrainRule.matches(tb, comp)) {
+            } else if (regularTrainRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.STEAM_TRAIN)) {
                     isNobleTrainMode = false
                     trainTriggerTime = System.currentTimeMillis()
                 }
             }
-            if (louieRule.matches(tb, comp)) {
+            if (louieRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LOUIE_PAWS)) louiePawsTriggerTime = System.currentTimeMillis()
             }
-            if (fullAiRule.matches(tb, comp) || shortAiRule.matches(tb, comp)) {
+            if (fullAiRule.matches(probe) || shortAiRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.IROBOT)) irobotTriggerTime = System.currentTimeMillis()
             }
-            if (androidRule.matches(tb, comp)) {
+            if (androidRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.ANDROID_BUGDROID)) androidBugdroidTriggerTime = System.currentTimeMillis()
             }
-            if (loveRule.matches(tb, comp)) {
+            if (loveRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.ROSE_PETALS)) rosePetalsTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for Xbox
-            if (xboxRule.matches(tb, comp)) {
+            if (xboxRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.XBOX_ACHIEVEMENT)) xboxAchievementTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for 'hidden' (fires 8s later)
-            if (hiddenRule.matches(tb, comp)) {
+            if (hiddenRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.HIDDEN_HOODED)) hiddenHoodedTriggerTime = System.currentTimeMillis()
             }
             // Serenity / anti-stress garden. Owner ruling 2026-08-27: the emotional-word
             // matching stays by design; on-device, in-process, unstored and untransmitted.
-            if (serenityRule.matches(tb, comp)) {
+            if (serenityRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SERENITY_GARDEN)) serenityGardenTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for Sniper triggers
-            if (sniperRule.matches(tb, comp)) {
+            if (sniperRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.SNIPER_DUDE)) sniperDudeTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for Thor (never triggers on Thorchain)
-            if (thorRule.matches(tb, comp)) {
+            if (thorRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.THOR)) thorTriggerTime = System.currentTimeMillis()
             }
             // Strict word boundary isolation for Mushu the Dragon (Disney's Mulan)
-            if (mushuRule.matches(tb, comp)) {
+            if (mushuRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.MUSHU)) mushuTriggerTime = System.currentTimeMillis()
             }
-            if (goKartRule.matches(tb, comp)) {
+            if (goKartRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.GO_KART)) goKartTriggerTime = System.currentTimeMillis()
             }
-            if (licoriceRule.matches(tb, comp)) {
+            if (licoriceRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.LICORICE)) licoriceTriggerTime = System.currentTimeMillis()
             }
-            if (pokeBankRule.matches(tb, comp)) {
+            if (pokeBankRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.POKEMON_BANK)) pokeBankTriggerTime = System.currentTimeMillis()
             }
-            if (comp.isEmpty() && ramRule.matches(tb, comp)) {
+            if (comp.isEmpty() && ramRule.matches(probe)) {
                 if (prefs.easterEggs.fire(EasterEgg.RAM_DUO)) ramDuoTriggerTime = System.currentTimeMillis()
             }
             // Per-key egg layers, hoisted out of TextKeyButton (previously
             // every key button re-ran these scans on each content change).
             val keyLayerSignature = "$tb::$comp"
             if (keyLayerSignature != lastKeyLayerSignature) {
-                if (bbRule.matches(tb, comp)) {
+                if (bbRule.matches(probe)) {
                     lastKeyLayerSignature = keyLayerSignature
                     if (prefs.easterEggs.fire(EasterEgg.BLACKBERRY)) bbKeyTriggerTime = System.currentTimeMillis()
                 }
-                if (eggWordRule.matches(tb, comp)) {
+                if (eggWordRule.matches(probe)) {
                     lastKeyLayerSignature = keyLayerSignature
                     if (prefs.easterEggs.fire(EasterEgg.EGG_WORD)) eggKeyTriggerTime = System.currentTimeMillis()
                 }
-                val combined = "$tb $comp"
-                val isSunConure = combined.contains("sun conure") || combined.contains("sunconure") || combined.contains("sun con ure")
-                if (isSunConure) {
+                if (sunConureKeyRule.matches(probe)) {
                     lastKeyLayerSignature = keyLayerSignature
                     if (prefs.easterEggs.fire(EasterEgg.SUN_CONURE_FLIGHT)) sunConureKeyTriggerTime = System.currentTimeMillis()
                 }
@@ -1403,53 +1344,58 @@ fun TextKeyboardLayout(
 
         // Authentic BlackBerry 10 Floating Fret Word Overlay Layer
         if (flickPredictionsEnabled && flickPredictions.isNotEmpty() && keyboard.mode == KeyboardMode.CHARACTERS) {
-            for (textKey in keyboard.keys()) {
-                val keyLabel = evaluator.computeLabel(textKey.computedData)?.lowercase() ?: ""
-                val charCode = if (keyLabel.length == 1) keyLabel[0] else textKey.computedData.code.toChar().lowercaseChar()
-                val flickWord = flickPredictions[charCode] ?: continue
-
-                val extraChars = (flickWord.length - 3).coerceAtLeast(0)
-                val widthFactor = (1.25f + extraChars * 0.14f).coerceIn(1.25f, 2.4f)
-                val dynamicWidth = textKey.visibleBounds.width * widthFactor
-                val halfWidth = dynamicWidth / 2f
-
-                Box(
-                    modifier = Modifier
-                        .requiredSize(
-                            width = dynamicWidth.toDp(),
-                            height = 20.dp,
-                        )
-                        .absoluteOffset {
-                            IntOffset(
-                                x = (textKey.visibleBounds.center.x - halfWidth).toInt(),
-                                y = (textKey.visibleBounds.top - 10.dp.toPx()).toInt(),
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.foundation.layout.Box(
-                        modifier = Modifier
-                            .background(
-                                color = androidx.compose.ui.graphics.Color(0x30000000),
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(5.dp),
-                            )
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    ) {
-                        androidx.compose.material3.Text(
-                            text = flickWord,
-                            fontSize = 11.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            color = themeAccentColor.copy(alpha = 0.92f),
-                            style = androidx.compose.ui.text.TextStyle(
-                                shadow = androidx.compose.ui.graphics.Shadow(
-                                    color = androidx.compose.ui.graphics.Color(0xE0000000),
-                                    offset = androidx.compose.ui.geometry.Offset(0f, 2f),
-                                    blurRadius = 3f,
+            // Best word first. Each label is as wide as its word, so the ones
+            // that would cover a better word are left out, and none runs off
+            // the edge. A word that is not shown can still be flicked.
+            val labels = flickPredictions.entries.mapNotNull { (char, word) ->
+                val key = keyboard.keys().asSequence().firstOrNull { textKey ->
+                    val label = evaluator.computeLabel(textKey.computedData)?.lowercase() ?: ""
+                    char == if (label.length == 1) label[0] else textKey.computedData.code.toChar().lowercaseChar()
+                }
+                key?.let { it.visibleBounds to word }
+            }
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    for ((_, flickWord) in labels) {
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .background(
+                                    color = androidx.compose.ui.graphics.Color(0x30000000),
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(5.dp),
                                 )
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = flickWord,
+                                fontSize = 11.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = themeAccentColor.copy(alpha = 0.92f),
+                                style = androidx.compose.ui.text.TextStyle(
+                                    shadow = androidx.compose.ui.graphics.Shadow(
+                                        color = androidx.compose.ui.graphics.Color(0xE0000000),
+                                        offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+                                        blurRadius = 3f,
+                                    )
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                },
+            ) { measurables, constraints ->
+                val pills = measurables.map { it.measure(Constraints()) }
+                val lefts = placeFlickLabels(
+                    labels = labels.mapIndexed { i, (bounds, _) ->
+                        FlickLabel(row = bounds.top.toInt(), centerX = bounds.center.x, width = pills[i].width)
+                    },
+                    maxWidth = constraints.maxWidth,
+                    padding = 3.dp.roundToPx(),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    lefts.forEachIndexed { i, left ->
+                        if (left != null) pills[i].place(left, (labels[i].first.top - pills[i].height / 2f).toInt())
                     }
                 }
             }
@@ -9025,9 +8971,33 @@ private class TextKeyboardLayoutController(
         isGliding = false
     }
 
+    /**
+     * A flick off a key that shows a word, but slower than flicks are, so the
+     * glide detector took it over. Only that word can be meant.
+     */
+    private fun commitLateWordFlick(event: MotionEvent): Boolean {
+        if (!prefs.glide.flickPredictionsEnabled.get()) return false
+        val key = pointerMap.firstOrNull()?.initialKey ?: return false
+        val word = currentFlickPredictions[key.computedData.code.toChar().lowercaseChar()] ?: return false
+        if (!glideTypingDetector.isLateWordFlick(event)) return false
+        cancelGlideActive()
+        commitFlickOn(key, word)
+        for (pointer in pointerMap) {
+            onTouchCancelInternal(event, pointer)
+        }
+        pointerMap.clear()
+        return true
+    }
+
+    private fun commitFlickOn(key: TextKey, word: String) {
+        activeCatapult = CatapultEffect(word, key.visibleBounds.center)
+        keyboardManager.commitFlickPrediction(word)
+        inputFeedbackController?.flickCommit(key.computedData)
+    }
+
     fun onTouchEventInternal(event: MotionEvent) {
-        flogDebug { "event=$event" }
         swipeGestureDetector.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP && isGliding && commitLateWordFlick(event)) return
         if (isGlideEnabled && keyboard.mode == KeyboardMode.CHARACTERS) {
             val glidePointer = pointerMap.firstOrNull()
             val isNotBlocked = glidePointer?.hasTriggeredLongPress != true
@@ -9069,7 +9039,12 @@ private class TextKeyboardLayoutController(
                 // Search for active character keys and cancel them
                 for (pointer in pointerMap) {
                     val activeKey = pointer.activeKey
-                    if (activeKey != null && popupUiController.isSuitableForPopups(activeKey)) {
+                    if (activeKey != null && finishesWhenNextFingerLands(
+                            code = activeKey.computedData.code,
+                            isCharacter = popupUiController.isSuitableForPopups(activeKey),
+                            isInUse = pointer.hasTriggeredGestureMove || pointer.hasTriggeredLongPress,
+                        )
+                    ) {
                         swipeGestureDetector.onTouchCancel(event, pointer)
                         onTouchUpInternal(event, pointer)
                     }
@@ -9098,7 +9073,9 @@ private class TextKeyboardLayoutController(
                             pointer.activeKey?.let { activeKey ->
                                 inputEventDispatcher.sendCancel(activeKey.computedDataOnDown)
                             }
-                        } else {
+                        } else if (pointer.initialKey?.computedData?.code != KeyCode.DELETE) {
+                            // A press that began on backspace stays on it. A
+                            // slip must not turn it into a letter or Enter.
                             onTouchMoveInternal(event, pointer)
                         }
                     }
@@ -9163,9 +9140,38 @@ private class TextKeyboardLayoutController(
         }
     }
 
-    private fun onTouchDownInternal(event: MotionEvent, pointer: TouchPointer) {
-        flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
+    /** The key a finger at this position means, learned habits and expected letters included. */
+    private fun resolveKeyAt(event: MotionEvent, pointer: TouchPointer): TextKey? {
+        val touchX = event.getX(pointer.index)
+        val touchY = event.getY(pointer.index)
+        if (!prefs.keyboard.adaptiveHitboxExpansion.get() || keyboard.mode != KeyboardMode.CHARACTERS) {
+            return keyboard.getKeyForPos(touchX, touchY)
+        }
+        val touchMajor = try { event.getTouchMajor(pointer.index) } catch (_: Exception) { null }
+        val touchMinor = try { event.getTouchMinor(pointer.index) } catch (_: Exception) { null }
+        val activeContent = editorInstance.activeContent
+        val textBefore = activeContent.textBeforeSelection
+        val composing = activeContent.composingText
+        val prefix = when {
+            activeContent.composing.isValid && composing.isNotBlank() -> composing
+            activeContent.localCurrentWord.isValid && activeContent.currentWordText.isNotBlank() -> activeContent.currentWordText
+            else -> textBefore.takeLastWhile { it.isLetter() || it == '\'' }
+        }
+        val prevWord = previousWord(textBefore.dropLast(prefix.length))
+        // Memo-only on the touch path: a cold memo means one tap lands
+        // with plain hitboxes instead of paying a synchronous native
+        // prediction before the key can even register. The background
+        // warmer below keeps the memo fresh between keystrokes.
+        val predictedLetters = org.florisboard.libnative.FlorisNative
+            .predictNextLetterWordsCached(prefix, prevWord)?.keys
+        // A cold memo means no predictions, not no calibration: the
+        // learned key centres still decide the tap (2026-09-19).
+        return keyboard.getKeyForPosAdaptive(
+            touchX, touchY, predictedLetters ?: emptySet(), touchMajor, touchMinor, isWordStart = prefix.isEmpty(),
+        )
+    }
 
+    private fun onTouchDownInternal(event: MotionEvent, pointer: TouchPointer) {
         val touchX = event.getX(pointer.index)
         val touchY = event.getY(pointer.index)
         val touchMajor = try { event.getTouchMajor(pointer.index) } catch (_: Exception) { null }
@@ -9175,28 +9181,7 @@ private class TextKeyboardLayoutController(
         val dwellTime = (event.eventTime - event.downTime).coerceAtLeast(0)
         val flightTime = if (lastKeyUpTimestamp > 0L) (event.eventTime - lastKeyUpTimestamp).coerceIn(0L, 5000L) else null
 
-        val key = if (prefs.keyboard.adaptiveHitboxExpansion.get() && keyboard.mode == KeyboardMode.CHARACTERS) {
-            val activeContent = editorInstance.activeContent
-            val textBefore = activeContent.textBeforeSelection
-            val composing = activeContent.composingText
-            val prefix = when {
-                activeContent.composing.isValid && composing.isNotBlank() -> composing
-                activeContent.localCurrentWord.isValid && activeContent.currentWordText.isNotBlank() -> activeContent.currentWordText
-                else -> textBefore.takeLastWhile { it.isLetter() || it == '\'' }
-            }
-            val prevWord = previousWord(textBefore.dropLast(prefix.length))
-            // Memo-only on the touch path: a cold memo means one tap lands
-            // with plain hitboxes instead of paying a synchronous native
-            // prediction before the key can even register. The background
-            // warmer below keeps the memo fresh between keystrokes.
-            val predictedLetters = org.florisboard.libnative.FlorisNative
-                .predictNextLetterWordsCached(prefix, prevWord)?.keys
-            // A cold memo means no predictions, not no calibration: the
-            // learned key centres still decide the tap (2026-09-19).
-            keyboard.getKeyForPosAdaptive(touchX, touchY, predictedLetters ?: emptySet(), touchMajor, touchMinor)
-        } else {
-            keyboard.getKeyForPos(touchX, touchY)
-        }
+        val key = resolveKeyAt(event, pointer)
         if (key != null && key.isEnabled) {
             key.computedDataOnDown = key.computedData
             pointer.pressedKeyInfo = inputEventDispatcher.sendDown(
@@ -9316,7 +9301,6 @@ private class TextKeyboardLayoutController(
     }
 
     private fun onTouchMoveInternal(event: MotionEvent, pointer: TouchPointer) {
-        flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
 
         val initialKey = pointer.initialKey
         val activeKey = pointer.activeKey
@@ -9334,6 +9318,10 @@ private class TextKeyboardLayoutController(
                     || (event.getY(pointer.index) < activeKey.visibleBounds.top - 0.35f * activeKey.visibleBounds.height)
                     || (event.getY(pointer.index) > activeKey.visibleBounds.bottom + 0.35f * activeKey.visibleBounds.height)
                 ) {
+                    // An off-centre press starts outside this box. Pressing the
+                    // same key again on every movement repeated its buzz and
+                    // kept putting off the long press.
+                    if (resolveKeyAt(event, pointer) === activeKey) return
                     val origInitialKey = pointer.initialKey
                     onTouchCancelInternal(event, pointer)
                     onTouchDownInternal(event, pointer)
@@ -9347,7 +9335,6 @@ private class TextKeyboardLayoutController(
     }
 
     private fun onTouchUpInternal(event: MotionEvent, pointer: TouchPointer) {
-        flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
         lastKeyUpTimestamp = event.eventTime
         pointer.pressedKeyInfo?.cancelJobs()
         pointer.pressedKeyInfo = null
@@ -9397,7 +9384,6 @@ private class TextKeyboardLayoutController(
     }
 
     private fun onTouchCancelInternal(event: MotionEvent, pointer: TouchPointer) {
-        flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
         pointer.pressedKeyInfo?.cancelJobs()
         pointer.pressedKeyInfo = null
 
@@ -9496,11 +9482,18 @@ private class TextKeyboardLayoutController(
                             if (wordToCommit != null) {
                                 glideTypingDetector.cancel()
                                 isGliding = false
-                                activeCatapult = CatapultEffect(wordToCommit, initialKey.visibleBounds.center)
-                                keyboardManager.commitFlickPrediction(wordToCommit)
-                                inputFeedbackController?.flickCommit(initialKey.computedData)
+                                commitFlickOn(initialKey, wordToCommit)
                                 return true
                             }
+                        }
+
+                        // While gliding is on, a stroke off a letter is a
+                        // glide, a flick or a slip and never a shortcut: a
+                        // flick that fell short turned Shift on. Short ones
+                        // type their letter; one that ended on the key above
+                        // types nothing, since that letter would be wrong.
+                        if (isGlideEnabled && keyboard.mode == KeyboardMode.CHARACTERS) {
+                            return isUpwardFlick && activeKey != null && activeKey != initialKey
                         }
 
                         val swipeAction = when (event.direction) {

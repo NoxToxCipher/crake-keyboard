@@ -27,7 +27,6 @@ import dev.patrickgold.florisboard.ime.text.gestures.SwipeAction
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
 import dev.patrickgold.florisboard.ime.text.keyboard.TextKeyData
 import org.florisboard.lib.android.removeAndReturn
-import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,12 +62,7 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
 
     private fun determineLongPressDelay(data: KeyData): Long {
         val delayMillis = prefs.keyboard.longPressDelay.get().toLong()
-        val factor = when (data.code) {
-            KeyCode.SPACE, KeyCode.CJK_SPACE, KeyCode.SHIFT -> 2.5f
-            KeyCode.LANGUAGE_SWITCH -> 2.0f
-            else -> 1.0f
-        }
-        return (delayMillis * factor).toLong()
+        return (delayMillis * longPressFactor(data.code, data.groupId)).toLong()
     }
 
     private fun determineRepeatDelay(data: KeyData): Long {
@@ -98,7 +92,6 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
         onLongPress: () -> Boolean = { false },
         onRepeat: () -> Boolean = { true },
     ) = runBlocking {
-        flogDebug { data.toString() }
         val eventTime = SystemClock.uptimeMillis()
         val result = pressedKeys.withLock { pressedKeys ->
             if (pressedKeys.containsKey(data.code)) return@withLock null
@@ -112,13 +105,14 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
                     } else if (repeatableKeyCodes.contains(data.code)) {
                         val repeatData = determineRepeatData(data)
                         val repeatDelay = determineRepeatDelay(repeatData)
+                        var repeats = 0
                         while (isActive) {
                             val onRepeatResult = withContext(Dispatchers.Main) { onRepeat() }
                             if (onRepeatResult) {
                                 keyEventReceiver?.onInputKeyRepeat(repeatData)
                                 pressedKeyInfo.blockUp = true
                             }
-                            delay(repeatDelay)
+                            delay(repeatDelayAfter(++repeats, repeatData.code, repeatDelay))
                         }
                     }
                 }
@@ -134,7 +128,6 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
     }
 
     fun sendUp(data: KeyData) = runBlocking {
-        flogDebug { data.toString() }
         val (result, isBlocked) = pressedKeys.withLock { pressedKeys ->
             if (pressedKeys.containsKey(data.code)) {
                 val pressedKeyInfo = pressedKeys.removeAndReturn(data.code)?.also { it.cancelJobs() }
@@ -153,7 +146,6 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
     }
 
     fun sendDownUp(data: KeyData) = runBlocking {
-        flogDebug { data.toString() }
         pressedKeys.withLock { pressedKeys ->
             pressedKeys.removeAndReturn(data.code)?.also { it.cancelJobs() }
         }
@@ -165,7 +157,6 @@ class InputEventDispatcher private constructor(private val repeatableKeyCodes: I
     }
 
     fun sendCancel(data: KeyData) = runBlocking {
-        flogDebug { data.toString() }
         val result = pressedKeys.withLock { pressedKeys ->
             if (pressedKeys.containsKey(data.code)) {
                 pressedKeys.removeAndReturn(data.code)?.also { it.cancelJobs() }
@@ -272,3 +263,20 @@ interface InputKeyEventReceiver {
      */
     fun onInputKeyCancel(data: KeyData)
 }
+
+/**
+ * How many times the usual hold it takes to open a key's menu. The keys a
+ * thumb rests on by accident need longer: a slow comma opened the emoji panel.
+ * The group covers whatever stands in the comma's place, "@" for an address.
+ */
+internal fun longPressFactor(code: Int, groupId: Int = KeyData.GROUP_DEFAULT): Float = when {
+    code == KeyCode.SPACE || code == KeyCode.CJK_SPACE || code == KeyCode.SHIFT -> 2.5f
+    code == KeyCode.LANGUAGE_SWITCH -> 2.0f
+    code == KeyCode.ENTER || code == ','.code || code == '.'.code -> 1.75f
+    groupId == KeyData.GROUP_LEFT || groupId == KeyData.GROUP_RIGHT -> 1.75f
+    else -> 1.0f
+}
+
+/** Holding backspace speeds up after half a second; everything else keeps its pace. */
+internal fun repeatDelayAfter(repeats: Int, code: Int, base: Long): Long =
+    if (repeats > 10 && (code == KeyCode.DELETE || code == KeyCode.FORWARD_DELETE)) base / 2 else base

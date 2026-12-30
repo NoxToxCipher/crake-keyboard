@@ -94,6 +94,7 @@ class TextKeyboard(
         predictedNextLetters: Set<Char>,
         touchMajor: Float? = null,
         touchMinor: Float? = null,
+        isWordStart: Boolean = false,
     ): TextKey? {
         if (!pointerX.isFinite() || !pointerY.isFinite()) {
             return null
@@ -214,7 +215,8 @@ class TextKeyboard(
                         // of the distance has no limit, and let it win taps that landed on another key.
                         val priorFactor = LETTER_FREQUENCY_PRIORS[charCode] ?: 1.0f
                         val pull = if (isHighProbability) {
-                            (dist * 0.40f).coerceAtMost(key.visibleBounds.width * EXPECTED_LETTER_PULL)
+                            // The first letter is guessed from the previous word alone, so it pulls less.
+                            (dist * if (isWordStart) 0.25f else 0.40f).coerceAtMost(key.visibleBounds.width * EXPECTED_LETTER_PULL)
                         } else {
                             0f
                         }

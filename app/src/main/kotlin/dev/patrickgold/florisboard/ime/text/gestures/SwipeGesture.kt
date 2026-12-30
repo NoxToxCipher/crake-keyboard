@@ -72,6 +72,14 @@ abstract class SwipeGesture {
              */
             internal const val ACCIDENTAL_DRIFT_MAX_DP = 22.0
 
+            /**
+             * How far a finger has to slide on space or backspace before it
+             * moves the cursor. Never less than a tap can drift: at 16dp a
+             * tap that slipped typed no space and deleted nothing.
+             */
+            internal fun moveStartSlop(thresholdWidthDp: Double): Double =
+                maxOf(thresholdWidthDp / 2.0, ACCIDENTAL_DRIFT_MAX_DP)
+
             internal fun clampThresholdSpeed(raw: Double): Double =
                 if (raw > 1000.0) 450.0 else raw.coerceIn(200.0, 800.0)
 
@@ -199,6 +207,7 @@ abstract class SwipeGesture {
                 gesturePointer.firstY = ViewUtils.px2dp(event.getY(pointer.index))
                 gesturePointer.lastX = gesturePointer.firstX
                 gesturePointer.lastY = gesturePointer.firstY
+                gesturePointer.downTime = event.eventTime
             }
         }
 
@@ -214,7 +223,8 @@ abstract class SwipeGesture {
                 val relDiffY = currentY - gesturePointer.lastY
                 val thresholdWidth = prefs.gestures.swipeDistanceThreshold.get().dp.value.toDouble()
                 val unitWidth = thresholdWidth / 4.0
-                return if (alwaysTriggerOnMove || abs(relDiffX) > (thresholdWidth / 2.0) || abs(relDiffY) > (thresholdWidth / 2.0)) {
+                val startSlop = if (gesturePointer.hasStarted) thresholdWidth / 2.0 else moveStartSlop(thresholdWidth)
+                return if (alwaysTriggerOnMove || abs(relDiffX) > startSlop || abs(relDiffY) > startSlop) {
                     gesturePointer.lastX = currentX
                     gesturePointer.lastY = currentY
                     val direction = detectDirection(relDiffX.toDouble(), relDiffY.toDouble())
@@ -232,8 +242,8 @@ abstract class SwipeGesture {
                         gesturePointer.absUnitCountY,
                         relUnitCountX,
                         relUnitCountY,
-                        ageMs = event.eventTime - event.downTime,
-                    ))
+                        ageMs = event.eventTime - gesturePointer.downTime,
+                    )).also { if (it) gesturePointer.hasStarted = true }
                 } else {
                     false
                 }
@@ -251,7 +261,10 @@ abstract class SwipeGesture {
                 velocityTracker.computeCurrentVelocity(1000)
                 val trackerVelocityX = ViewUtils.px2dp(velocityTracker.getXVelocity(pointer.id))
                 val trackerVelocityY = ViewUtils.px2dp(velocityTracker.getYVelocity(pointer.id))
-                val ageMs = event.eventTime - event.downTime
+                // This finger's own age. event.downTime belongs to the first
+                // finger down, so a quick flick with the other thumb resting
+                // counted as a slow one.
+                val ageMs = event.eventTime - gesturePointer.downTime
                 flogDebug(LogTopic.GESTURES) { "Velocity: tracker=$trackerVelocityX/$trackerVelocityY ageMs=$ageMs dp/s" }
                 pointerMap.removeById(pointer.id)
                 val rawThreshold = prefs.gestures.swipeVelocityThreshold.get().toDouble()
@@ -269,7 +282,7 @@ abstract class SwipeGesture {
                         gesturePointer.absUnitCountY,
                         gesturePointer.absUnitCountX,
                         gesturePointer.absUnitCountY,
-                        ageMs = event.eventTime - event.downTime,
+                        ageMs = ageMs,
                         diffXDp = absDiffX,
                         diffYDp = absDiffY,
                     ))
@@ -301,9 +314,15 @@ abstract class SwipeGesture {
             var lastY: Float = 0.0f
             var absUnitCountX: Int = 0
             var absUnitCountY: Int = 0
+            var downTime: Long = 0L
+
+            /** Whether the slide has moved something yet. Only the first step has to be a long one. */
+            var hasStarted: Boolean = false
 
             override fun reset() {
                 super.reset()
+                hasStarted = false
+                downTime = 0L
                 firstX = 0.0f
                 firstY = 0.0f
                 lastX = 0.0f
