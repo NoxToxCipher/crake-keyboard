@@ -99,6 +99,7 @@ import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.editorInstance
 import dev.patrickgold.florisboard.glideTypingManager
 import dev.patrickgold.florisboard.nlpManager
+import dev.patrickgold.florisboard.ime.nlp.previousWord
 import dev.patrickgold.florisboard.ime.editor.OperationScope
 import dev.patrickgold.florisboard.ime.editor.OperationUnit
 import dev.patrickgold.florisboard.ime.input.InputEventDispatcher
@@ -806,8 +807,7 @@ fun TextKeyboardLayout(
                     activeContent.localCurrentWord.isValid && activeContent.currentWordText.isNotBlank() -> activeContent.currentWordText
                     else -> textBefore.takeLastWhile { it.isLetter() || it == '\'' }
                 }
-                val beforeCurrent = if (curWord.isNotEmpty()) textBefore.dropLast(curWord.length).trimEnd() else textBefore.trimEnd()
-                val prvWord = beforeCurrent.takeLastWhile { it.isLetter() || it == '\'' }
+                val prvWord = previousWord(textBefore.dropLast(curWord.length))
 
                 if (org.florisboard.libnative.FlorisNative.isAvailable()) {
                     val preds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -9182,12 +9182,7 @@ private class TextKeyboardLayoutController(
                 activeContent.localCurrentWord.isValid && activeContent.currentWordText.isNotBlank() -> activeContent.currentWordText
                 else -> textBefore.takeLastWhile { it.isLetter() || it == '\'' }
             }
-            val beforePrefix = if (prefix.isNotEmpty()) {
-                textBefore.dropLast(prefix.length).trimEnd()
-            } else {
-                textBefore.trimEnd()
-            }
-            val prevWord = beforePrefix.takeLastWhile { it.isLetter() || it == '\'' }
+            val prevWord = previousWord(textBefore.dropLast(prefix.length))
             // Memo-only on the touch path: a cold memo means one tap lands
             // with plain hitboxes instead of paying a synchronous native
             // prediction before the key can even register. The background
@@ -9485,12 +9480,7 @@ private class TextKeyboardLayoutController(
                                     activeContent.localCurrentWord.isValid && activeContent.currentWordText.isNotBlank() -> activeContent.currentWordText
                                     else -> textBefore.takeLastWhile { it.isLetter() || it == '\'' }
                                 }
-                                val beforePrefix = if (prefix.isNotEmpty()) {
-                                    textBefore.dropLast(prefix.length).trimEnd()
-                                } else {
-                                    textBefore.trimEnd()
-                                }
-                                val prevWord = beforePrefix.takeLastWhile { it.isLetter() || it == '\'' }
+                                val prevWord = previousWord(textBefore.dropLast(prefix.length))
                                 if (org.florisboard.libnative.FlorisNative.isAvailable()) {
                                     org.florisboard.libnative.FlorisNative.predictNextLetterWords(prefix, prevWord)[charCode]
                                 } else {

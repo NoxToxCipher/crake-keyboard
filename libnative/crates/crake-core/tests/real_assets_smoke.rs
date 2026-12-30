@@ -339,7 +339,7 @@ fn shipped_fixes_hold_on_shipped_assets() {
         ("", "rfally", "really"),
         ("", "golng", "going"),
         ("", "thbe", "the"),
-        ("", "frday", "friday"),
+        ("", "frday", "Friday"),
         ("", "htel", "hotel"),
         // must never flip: AU vocab, his project names, abbreviations
         ("", "arvo", ""),

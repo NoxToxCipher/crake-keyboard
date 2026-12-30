@@ -124,6 +124,8 @@ data class WordSuggestionCandidate(
      * changed under it (finding 25: a candidate for "kno" landing on "known").
      */
     val replacesText: String? = null,
+    /** The word before the cursor this was predicted from, empty at the start of a sentence. */
+    val contextWord: String? = null,
 ) : SuggestionCandidate {
     override val icon: ImageVector? = null
 }

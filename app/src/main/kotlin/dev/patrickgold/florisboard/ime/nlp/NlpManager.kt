@@ -454,7 +454,11 @@ class NlpManager(context: Context) {
                    // menu is visible to prevent annoying UI changes
         }*/
         val isSelection = editorInstance.activeContent.selection.isSelectionMode
-        val isExpanded = list1.isNullOrEmpty() && list2.isNullOrEmpty() || isSelection
+        val isNothingToShow = list1.isNullOrEmpty() && list2.isNullOrEmpty()
+        // In the middle of writing, an empty strip is a moment between two
+        // words. Swapping in the toolbar for it made the row flicker.
+        if (isNothingToShow && !isSelection && editorInstance.activeContent.textBeforeSelection.isNotBlank()) return
+        val isExpanded = isNothingToShow || isSelection
         scope.launch {
             // Equality-guard: this runs on every candidate assembly (per keystroke). Writing
             // an unchanged value marked the datastore dirty and scheduled a persist each time;

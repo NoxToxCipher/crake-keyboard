@@ -240,8 +240,11 @@ fn next_word_prediction_blends_personal_and_shipped() {
     }
     let preds = e.predict_next_words("keyboard", 3);
     assert_eq!(preds.first().map(String::as_str), Some("layout"), "personal leads: {preds:?}");
-    // unknown prev: empty, never panics
-    assert!(e.predict_next_words("zzzz", 3).is_empty());
+    // Unknown prev: still mid-sentence, so small words rather than a blank
+    // strip or the capitalised sentence openers.
+    assert_eq!(e.predict_next_words("zzzz", 3), ["and", "I", "the"]);
+    assert_eq!(e.predict_next_words(",", 3), ["and", "I", "the"]);
+    assert!(e.predict_next_words("", 3).iter().all(|w| w.starts_with(char::is_uppercase)));
 }
 
 /// Private sessions predict from the shipped model only: learned personal

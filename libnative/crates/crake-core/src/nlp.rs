@@ -235,6 +235,33 @@ pub const GIVEN_NAME_CASING: &[(&str, &str)] = &[
     ("ultan", "Ultán"),
 ];
 
+/// Days, months, feasts, places and peoples that take a capital wherever they
+/// stand; the dictionary is all lower case. Words that are something else as
+/// well stay out (may, march, august, china, turkey, polish, cairns).
+const PROPER_NOUNS: &[&str] = &[
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "april", "june", "july", "september", "october", "november", "december",
+    "christmas", "easter", "anzac",
+    "australia", "australian", "australians", "queensland", "tasmania", "brisbane", "sydney",
+    "melbourne", "canberra", "adelaide", "perth", "hobart", "darwin", "toowoomba", "ipswich", "noosa",
+    "america", "american", "americans", "britain", "british", "canada", "canadian", "england",
+    "english", "europe", "european", "france", "french", "german", "germany", "india", "indian",
+    "indonesia", "ireland", "irish", "italian", "italy", "japan", "japanese", "london", "scotland",
+    "scottish", "spain", "spanish", "zealand",
+];
+
+/// How a dictionary word is written: "dont" -> "don't", "friday" -> "Friday",
+/// "i" -> "I".
+fn written_form(word: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(contraction) = contraction_display(word) {
+        contraction.into()
+    } else if word == "i" || PROPER_NOUNS.contains(&word) {
+        NlpEngine::apply_casing("Xx", word).into()
+    } else {
+        word.into()
+    }
+}
+
 pub const TECH_BRAND_CASING: &[(&str, &str)] = &[
     ("bitcoin", "Bitcoin"),
     ("chatgpt", "ChatGPT"),
@@ -972,6 +999,10 @@ pub struct SuggestionResult {
     pub candidates: Vec<RankedCandidate>,
 }
 
+/// From here up a dictionary entry is a word people write. Below it the shipped
+/// list is mostly junk from the web ("teh", "imm" and "tue" are all at 60).
+const AUTOCOMMIT_MIN_FREQ: u32 = 150;
+
 #[derive(Debug, Clone, Default)]
 pub struct NlpEngine {
     pub trie: RadixTrie,
@@ -999,10 +1030,6 @@ pub struct NlpEngine {
     /// table's ids index this same order.
     word_ids: std::collections::HashMap<String, u32>,
     /// Words the USER taught this keyboard (accepted suggestions, boosts) —
-/// From here up a dictionary entry is a word people write. Below it the shipped
-/// list is mostly junk from the web ("teh", "imm" and "tue" are all at 60).
-const AUTOCOMMIT_MIN_FREQ: u32 = 150;
-
     /// the part of the trie that must survive restarts. Persisted via
     /// [`crate::persist`]; capped there so it can never bloat.
     learned_words: std::collections::HashMap<String, u32>,
@@ -2039,7 +2066,10 @@ impl NlpEngine {
             len += 1;
         }
         let slice = &chars[..len.min(32)];
-        let is_all_upper = len > 1 && slice.iter().all(|&c| !c.is_alphabetic() || c.is_uppercase());
+        // "I'" is one capital and an apostrophe, not someone shouting: it used
+        // to offer I'VE, I'LL and I'M.
+        let is_all_upper = slice.iter().filter(|c| c.is_alphabetic()).count() > 1
+            && slice.iter().all(|&c| !c.is_alphabetic() || c.is_uppercase());
         
         // Accidental CapsLock Inversion (e.g. tHIS -> This, hELLO -> Hello)
         let is_inverted_caps = len >= 3 
@@ -2249,6 +2279,19 @@ impl NlpEngine {
     /// polluted for that): a pair the bigram table has seen is real language
     /// and never merges; spurious-space fragments are exactly the pairs no
     /// corpus ever saw.
+    /// Whether a word that is known to follow `prev` starts with `cur`: the
+    /// person is then simply part way through it.
+    fn expects_word_starting(&self, prev: &str, cur: &str) -> bool {
+        self.personal_bigrams.keys().any(|(p, n)| p == prev && n.starts_with(cur))
+            || self.word_ids.get(prev).is_some_and(|&id| {
+                self.bigrams.successors(id).iter().any(|&(_, next, _)| {
+                    self.corpus_words().get(next as usize).is_some_and(|w| {
+                        w.starts_with(cur) && self.trie.get_frequency(w).unwrap_or(0) >= 150
+                    })
+                })
+            })
+    }
+
     pub fn merge_repair(&self, prev_word: &str, current: &str) -> Option<String> {
         let prev = prev_word.trim().to_lowercase();
         let cur = current.trim().to_lowercase();
@@ -2274,7 +2317,10 @@ impl NlpEngine {
         // pairs produced merge suggestions ("are a" -> "area" on every
         // mid-sentence article). Spurious-space fragments are precisely the
         // pairs no corpus ever saw.
-        if self.bigram_pair_score(&prev, &cur) > 0 {
+        // The same goes for a word still being typed: "but t" is on its way to
+        // "but the" and offered "butt" (2026-12-30: a junk join led the strip
+        // during one word in four).
+        if self.bigram_pair_score(&prev, &cur) > 0 || self.expects_word_starting(&prev, &cur) {
             return None;
         }
         let joined = format!("{prev}{cur}");
@@ -2336,6 +2382,7 @@ impl NlpEngine {
             || !prev.chars().all(|c| c.is_alphabetic() || c == '\'')
             || !cur.chars().all(|c| c.is_alphabetic() || c == '\'')
             || self.bigram_pair_score(&prev, &cur) > 0
+            || self.expects_word_starting(&prev, &cur)
         {
             return None;
         }
@@ -2507,6 +2554,13 @@ impl NlpEngine {
                     is_autocorrect: false,
                 });
             }
+        }
+
+        if trimmed == trimmed_lower && PROPER_NOUNS.contains(&trimmed) {
+            candidates.push(RankedCandidate {
+                word: written_form(trimmed).into_owned(),
+                is_autocorrect: true,
+            });
         }
 
         // Helper to check if a word is already in candidate list
@@ -3716,7 +3770,8 @@ impl NlpEngine {
                     // candidate sees the same touch model (matches the old
                     // engine-read-frozen view) with no per-comparison locking.
                     let touch = self.touch_model.read().unwrap();
-                    let scores: Vec<i64> = candidates[head..]
+                    // (network, bigram, does it finish the typed letters)
+                    let scores: Vec<(i64, i64, bool)> = candidates[head..]
                         .iter()
                         .map(|c| {
                             let cand = c.word.to_lowercase();
@@ -3731,11 +3786,22 @@ impl NlpEngine {
                                 |a, b| Self::slip_oracle(&touch, a, b),
                             );
                             // Fixed-point so the sort key is total-ordered.
-                            (crate::rescorer::score(&f) * 1_000_000.0) as i64
+                            let network = (crate::rescorer::score(&f) * 1_000_000.0) as i64;
+                            (network, i64::from(bigram), cand.len() > trimmed_lower.len() && cand.starts_with(&trimmed_lower))
                         })
                         .collect();
                     let mut order: Vec<usize> = (0..scores.len()).collect();
-                    order.sort_by_key(|&i| std::cmp::Reverse(scores[i]));
+                    if scores.iter().any(|&(_, _, completes)| completes) {
+                        // A word still being typed. The network only ever saw
+                        // finished words and rates "grid" over "friday" for
+                        // "frid", so the engine's own order stands and context
+                        // may only pull a word forward (2026-12-30: the wanted
+                        // word was in the first three chips 30% of the time at
+                        // three letters, 69% like this).
+                        order.sort_by_key(|&i| (i as i64) * 255 - 4 * scores[i].1);
+                    } else {
+                        order.sort_by_key(|&i| std::cmp::Reverse(scores[i].0));
+                    }
                     let reordered: Vec<RankedCandidate> =
                         order.iter().map(|&i| candidates[head + i].clone()).collect();
                     candidates.splice(head.., reordered);
@@ -3752,6 +3818,24 @@ impl NlpEngine {
                     if rejections >= 2 {
                         c.is_autocorrect = false;
                     }
+                }
+            }
+        }
+
+        // Everything but the word as typed is shown the way it is written.
+        for c in candidates.iter_mut() {
+            if c.word != trimmed && (PROPER_NOUNS.contains(&c.word.as_str()) || c.word.starts_with("i'")) {
+                c.word = Self::apply_casing("Xx", &c.word);
+            }
+        }
+
+        // While a correction is armed the word as typed stays within reach, on
+        // the third chip at the latest.
+        if candidates.first().is_some_and(|c| c.is_autocorrect) && trimmed_lower.chars().count() >= 3 {
+            if let Some(p) = candidates.iter().position(|c| c.word.eq_ignore_ascii_case(trimmed)) {
+                if p > 2 {
+                    let typed = candidates.remove(p);
+                    candidates.insert(2, typed);
                 }
             }
         }
@@ -4171,6 +4255,53 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
     /// suggestion bar and are floored out; personal pairs are always
     /// eligible (the user taught them). Bare contraction forms display
     /// apostrophized.
+    /// What to offer in the middle of a sentence when the model knows nothing
+    /// about the word before: small words, no capitals.
+    const MID_SENTENCE_WORDS: &[&str] =
+        &["and", "I", "the", "but", "to", "it", "is", "you", "we", "so"];
+
+    /// The shipped words whose followers stand for the followers of `prev`,
+    /// best first. The pair table was built from text without apostrophes, so
+    /// "don't" is in it as "dont". Where that spelling is a word of its own
+    /// ("its", "ill", "were") or is missing ("youre"), the verb a contraction
+    /// ends in answers instead: "you're" is followed by what follows "are".
+    /// Without this the strip went blank after every contraction.
+    fn successor_keys(&self, prev_lower: &str) -> Vec<u32> {
+        let id = |w: &str| {
+            self.word_ids.get(w).copied().filter(|&id| !self.bigrams.successors(id).is_empty())
+        };
+        if let Some(own) = id(prev_lower) {
+            return vec![own];
+        }
+        let Some((stem, tail)) = prev_lower.rsplit_once('\'') else {
+            return Vec::new();
+        };
+        let bare = format!("{stem}{tail}");
+        let as_written = contraction_display(&bare)
+            .filter(|d| d.eq_ignore_ascii_case(prev_lower))
+            .and_then(|_| id(&bare));
+        let verb = match tail {
+            "t" if stem.ends_with('n') => "not",
+            "m" => "am",
+            "re" => "are",
+            "ll" => "will",
+            "ve" => "have",
+            "d" => "would",
+            // "let's go" is "let us go": what follows "to" is the nearest
+            // thing in the table.
+            "s" if stem == "let" => "to",
+            "s" if matches!(
+                stem,
+                "it" | "that" | "he" | "she" | "what" | "there" | "here" | "who" | "where"
+                    | "how" | "when" | "everyone" | "someone" | "everything" | "nothing"
+            ) => "is",
+            // Anything else in 's is an owner: "mum's first", "today's best".
+            "s" => "the",
+            _ => return as_written.into_iter().collect(),
+        };
+        as_written.into_iter().chain(id(verb)).collect()
+    }
+
     pub fn predict_next_words(&self, prev: &str, max: usize) -> Vec<String> {
         self.predict_next_words_filtered(prev, max, true)
     }
@@ -4197,6 +4328,19 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
                 .map(|&(w, _)| w.to_string())
                 .collect();
         }
+        let mut out: Vec<String> = Vec::with_capacity(max);
+        let add = |scored: &mut Vec<(u8, &str)>, out: &mut Vec<String>| {
+            scored.sort_by_key(|b| std::cmp::Reverse(b.0));
+            for (_, w) in scored.drain(..) {
+                if out.len() >= max {
+                    break;
+                }
+                let display = written_form(w);
+                if !out.iter().any(|o| *o == display) {
+                    out.push(display.into_owned());
+                }
+            }
+        };
         let mut scored: Vec<(u8, &str)> = Vec::new();
         if include_personal {
             for ((p, n), count) in &self.personal_bigrams {
@@ -4206,7 +4350,7 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
                 }
             }
         }
-        if let Some(&prev_id) = self.word_ids.get(&prev_l) {
+        for prev_id in self.successor_keys(&prev_l) {
             for &(_, next_id, score) in self.bigrams.successors(prev_id) {
                 if let Some(w) = self.corpus_words().get(next_id as usize) {
                     if self.trie.get_frequency(w).unwrap_or(0) >= 150 {
@@ -4214,17 +4358,13 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
                     }
                 }
             }
+            add(&mut scored, &mut out);
         }
-        scored.sort_by_key(|b| std::cmp::Reverse(b.0));
-        let mut out: Vec<String> = Vec::with_capacity(max);
-        for (_, w) in scored {
-            let display = contraction_display(w).unwrap_or(w);
-            if !out.iter().any(|o| o == display) {
-                out.push(display.to_string());
-            }
-            if out.len() >= max {
-                break;
-            }
+        add(&mut scored, &mut out);
+        if out.is_empty() {
+            // A name, a number, a comma: still mid-sentence, so neither
+            // nothing at all nor the capitalised sentence openers.
+            out.extend(Self::MID_SENTENCE_WORDS.iter().take(max).map(|w| w.to_string()));
         }
         out
     }
@@ -4240,11 +4380,12 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
 
             let valid_next = self.trie.get_valid_next_chars(&trimmed_lower);
             let mut prefix_buf = trimmed_lower.clone();
-            for ch in valid_next {
+            // An apostrophe has no letter key to be shown on.
+            for ch in valid_next.into_iter().filter(|c| c.is_alphabetic()) {
                 prefix_buf.push(ch);
                 let matches = self.trie.prefix_search(&prefix_buf, 1);
                 if let Some((word, freq)) = matches.first() {
-                    let formatted = Self::apply_casing(trimmed, word);
+                    let formatted = Self::apply_casing(trimmed, &written_form(word));
                     candidates.push((ch, formatted, *freq));
                 }
                 prefix_buf.pop();
@@ -4271,7 +4412,7 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
                     scored.push((s, n.as_str()));
                 }
             }
-            if let Some(&prev_id) = self.word_ids.get(&prev_trimmed) {
+            if let Some(&prev_id) = self.successor_keys(&prev_trimmed).first() {
                 for &(_, next_id, score) in self.bigrams.successors(prev_id) {
                     if let Some(w) = self.corpus_words().get(next_id as usize) {
                         scored.push((score, w.as_str()));
@@ -4293,7 +4434,7 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
                 if let Some(first_ch) = w.chars().next() {
                     let ch_lower = first_ch.to_ascii_lowercase();
                     if !results.iter().any(|(c, _)| *c == ch_lower) {
-                        results.push((ch_lower, w.to_string()));
+                        results.push((ch_lower, written_form(w).into_owned()));
                     }
                 }
                 if results.len() >= 6 {
@@ -4318,7 +4459,17 @@ pub const SENTENCE_STARTERS: &[(&str, char)] = &[
             }
         }
 
-        // If no preceding word or insufficient bigrams, fill with high-probability sentence starters
+        // Mid-sentence with nothing known: small words, not sentence openers.
+        if results.is_empty() && !prev_trimmed.is_empty() {
+            for w in Self::MID_SENTENCE_WORDS {
+                let first = w.as_bytes()[0].to_ascii_lowercase() as char;
+                if results.len() < 6 && !results.iter().any(|&(c, _)| c == first) {
+                    results.push((first, w.to_string()));
+                }
+            }
+        }
+
+        // No preceding word: a sentence is starting.
         if results.is_empty() {
             for &(w, ch) in Self::SENTENCE_STARTERS {
                 let ch_lower = ch.to_ascii_lowercase();

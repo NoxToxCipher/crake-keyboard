@@ -31,6 +31,7 @@ import dev.patrickgold.florisboard.ime.nlp.MergedWordSuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionCandidate
 import dev.patrickgold.florisboard.ime.nlp.SuggestionProvider
 import dev.patrickgold.florisboard.ime.nlp.WordSuggestionCandidate
+import dev.patrickgold.florisboard.ime.nlp.previousWord
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import dev.patrickgold.florisboard.lib.devtools.flogInfo
 import kotlinx.coroutines.Dispatchers
@@ -225,7 +226,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             // Nothing being composed: offer NEXT-WORD predictions for the
             // word just committed (personal pairs outrank the shipped LM).
             // Plain suggestions only — nothing here may auto-commit.
-            val prevCommitted = sanitizeWordToken(content.textBeforeSelection, trimTrailingWhitespace = true)
+            val prevCommitted = previousWord(content.textBeforeSelection)
             if (!FlorisNative.isAvailable()) return emptyList()
             // A blank prev is a sentence start: the native side answers
             // with capitalized starters instead of going silent.
@@ -242,6 +243,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                     confidence = 0.5,
                     isEligibleForAutoCommit = false,
                     sourceProvider = this,
+                    contextWord = prevCommitted,
                 )
             }
         }
@@ -250,7 +252,12 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         val fullText = content.textBeforeSelection
         val searchEnd = (fullText.length - query.length).coerceAtLeast(0)
         val (prevStart, prevEnd) = findTokenBackwards(fullText, searchEnd)
-        val prevToken = if (prevStart < prevEnd) fullText.substring(prevStart, prevEnd) else ""
+        // The line above is another sentence, not context for this one.
+        val prevToken = if (prevStart < prevEnd && fullText.substring(prevEnd, searchEnd).none { it == '\n' }) {
+            fullText.substring(prevStart, prevEnd)
+        } else {
+            ""
+        }
 
         val (precStart, precEnd) = if (prevStart > 0) findTokenBackwards(fullText, prevStart) else 0 to 0
         val precedingToken = if (precStart < precEnd) fullText.substring(precStart, precEnd) else ""
@@ -402,7 +409,8 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
      * capital the person did not type.
      */
     private fun isSentenceStart(textBefore: CharSequence, token: String): Boolean {
-        val before = textBefore.subSequence(0, (textBefore.length - token.length).coerceAtLeast(0)).trimEnd()
+        val before = textBefore.subSequence(0, (textBefore.length - token.length).coerceAtLeast(0))
+            .trimEnd { it == ' ' || it == '\t' }
         if (before.isEmpty()) return true
         val last = before.last()
         return last == '.' || last == '!' || last == '?' || last == '\n'
@@ -490,10 +498,13 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         if (candidate is WordSuggestionCandidate) {
             val acceptedWord = candidate.text.toString()
             FlorisNative.insertWord(acceptedWord, 100)
-            // Personal context: the user wrote acceptedWord after the last
-            // observed previous token. Incognito never reaches this path.
-            if (lastPrevToken.isNotEmpty()) {
-                FlorisNative.recordPersonalBigram(lastPrevToken, acceptedWord)
+            // Personal context: the user wrote acceptedWord after this one.
+            // Incognito never reaches this path. A predicted next word knows
+            // what it was predicted from; lastPrevToken still belongs to the
+            // word typed before it and is one word too far back.
+            val prev = candidate.contextWord ?: lastPrevToken
+            if (prev.any { it.isLetter() }) {
+                FlorisNative.recordPersonalBigram(prev, acceptedWord)
             }
             persistLearnedState()
         }
@@ -508,6 +519,9 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
     private val learnedStore by lazy { LearnedStateStore(appContext.filesDir, "crake_learned.crkl") }
     private val offsetsStore by lazy { LearnedStateStore(appContext.filesDir, "crake_touch.crkt") }
 
+    // One at a time: a tap can teach a word and a correction together, and two
+    // saves writing the same file would leave one that cannot be read back.
+    @Synchronized
     private fun persistLearnedState() {
         // Every learning mutation funnels through here, so this is also
         // where the suggestion cache dies: cached results embed learned
@@ -519,11 +533,17 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             learnedStore.save(data)
             FlorisNative.exportTouchOffsets()?.let { offsetsStore.save(it) }
         } catch (e: Exception) {
-    // One at a time: a tap can teach a word and a correction together, and two
-    // saves writing the same file would leave one that cannot be read back.
-    @Synchronized
             flogDebug { "learned state persist failed: ${e.message}" }
         }
+    }
+
+    override suspend fun notifyWordCorrected(subtype: Subtype, typed: String, meant: String) {
+        if (!FlorisNative.isAvailable()) return
+        FlorisNative.recordPersonalCorrection(typed, meant)
+        // Saved at once, and past the suggestion cache: it used to wait for
+        // some later tap, so a lesson took effect at a moment that had nothing
+        // to do with it, or was lost with the process.
+        persistLearnedState()
     }
 
     override suspend fun notifyCommitReverted(
@@ -537,15 +557,6 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // same and must not teach the keyboard "teh".
         if (FlorisNative.recordRejectedCorrection(originalText, candidate.text.toString())) {
             FlorisNative.insertWord(originalText, 100)
-    override suspend fun notifyWordCorrected(subtype: Subtype, typed: String, meant: String) {
-        if (!FlorisNative.isAvailable()) return
-        FlorisNative.recordPersonalCorrection(typed, meant)
-        // Saved at once, and past the suggestion cache: it used to wait for
-        // some later tap, so a lesson took effect at a moment that had nothing
-        // to do with it, or was lost with the process.
-        persistLearnedState()
-    }
-
         }
         persistLearnedState()
     }
