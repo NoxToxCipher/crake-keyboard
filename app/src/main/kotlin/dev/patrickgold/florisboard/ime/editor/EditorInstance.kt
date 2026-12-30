@@ -46,6 +46,7 @@ import dev.patrickgold.florisboard.nlpManager
 import org.florisboard.libnative.FlorisNative
 import dev.patrickgold.florisboard.subtypeManager
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.florisboard.lib.android.showShortToast
@@ -87,6 +88,21 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
     private val autocorrectUndo = AutocorrectUndo()
 
     private fun currentInputConnection() = FlorisImeService.currentInputConnection()
+
+    /**
+     * Makes several changes reach the app as one. Taking the typed letters out
+     * and putting the word in used to be reported as two cursor moves, and the
+     * second one cancelled the space owed to the next word.
+     */
+    private inline fun <T> asOneEdit(edit: () -> T): T {
+        val ic = currentInputConnection()
+        ic?.beginBatchEdit()
+        try {
+            return edit()
+        } finally {
+            ic?.endBatchEdit()
+        }
+    }
 
     override fun handleStartInputView(editorInfo: FlorisEditorInfo, isRestart: Boolean) {
         tokenRewindTracker.reset()
@@ -137,11 +153,21 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
             }
         }
         activeState.keyboardMode = keyboardMode
-        activeState.isComposingEnabled = when (keyboardMode) {
-            KeyboardMode.NUMERIC,
-            KeyboardMode.PHONE,
-            KeyboardMode.PHONE2,
-            -> false
+        applySuggestionPrefs(editorInfo)
+    }
+
+    init {
+        // A field can open before the saved settings are in. It used to keep
+        // the defaults until the next field, incognito off among them.
+        if (!appContext.preferenceStoreLoaded.value) scope.launch {
+            appContext.preferenceStoreLoaded.first { it }
+            if (activeInfo != FlorisEditorInfo.Unspecified) applySuggestionPrefs(activeInfo)
+        }
+    }
+
+    private fun applySuggestionPrefs(editorInfo: FlorisEditorInfo) {
+        activeState.isComposingEnabled = when (editorInfo.inputAttributes.type) {
+            InputAttributes.Type.NUMBER, InputAttributes.Type.PHONE -> false
             else -> activeState.keyVariation != KeyVariation.PASSWORD &&
                 prefs.suggestion.enabled.get()// &&
             //!instance.inputAttributes.flagTextAutoComplete &&
@@ -401,48 +427,54 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         // candidate; the whole-run fallback is then the old behaviour.
         val wholeRun = content.textBeforeSelection.takeLastWhile { !it.isWhitespace() }
         val judgedSpan = (candidate as? WordSuggestionCandidate)?.replacesText
+        // An empty span: a stroke that was read but not typed. The word in front
+        // of the cursor is an earlier one, and it used to be deleted.
+        val addsOnly = judgedSpan != null && judgedSpan.isEmpty()
         val tokenBeforeCursor = when {
+            addsOnly -> ""
             candidate is MergedWordSuggestionCandidate ->
                 content.textBeforeSelection.takeLast(mergedTokenSpan(content.textBeforeSelection, candidate.fragments))
             !judgedSpan.isNullOrEmpty() && wholeRun.endsWith(judgedSpan) -> judgedSpan
             else -> wholeRun
         }
         val start = content.selection.start - tokenBeforeCursor.length
-        if (tokenBeforeCursor.isNotEmpty()) {
-            runBlocking {
-                deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = tokenBeforeCursor.length)
+        return asOneEdit {
+            if (tokenBeforeCursor.isNotEmpty()) {
+                runBlocking {
+                    deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = tokenBeforeCursor.length)
+                }
+            } else if (!addsOnly && content.composing.isValid) {
+                super.finalizeComposingText("")
             }
-        } else if (content.composing.isValid) {
-            super.finalizeComposingText("")
-        }
 
-        val isPhantomSpaceActive = phantomSpace.determine(text)
-        val committed = if (isPhantomSpaceActive) "$SPACE$text" else text
-        phantomSpace.setActive(showComposingRegion = false)
-        tokenRewindTracker.onTokenCommitted(
-            token = text,
-            start = if (isPhantomSpaceActive) start + 1 else start,
-            isRawTyping = false,
-            keyVariation = activeState.keyVariation,
-            packageName = activeInfo.packageName,
-            learnAsCorrection = !isAutoCommit && !activeState.isIncognitoMode,
-            // What the user actually typed: if they erase the engine's word
-            // and type another, THAT pair is the correction worth learning.
-            typedOriginal = if (isAutoCommit && !activeState.isIncognitoMode) tokenBeforeCursor else null,
-        )
-        return super.commitText(committed).also {
-            updateLastCommitPosition()
-            // Only the engine's own guesses (they carry the span they judged).
-            // A snippet was asked for by typing its shortcut.
-            if (isAutoCommit && !judgedSpan.isNullOrEmpty()) {
-                autocorrectUndo.arm(
-                    original = if (isPhantomSpaceActive) "$SPACE$tokenBeforeCursor" else tokenBeforeCursor,
-                    committed = committed,
-                    cursor = activeContent.selection.start,
-                    candidate = candidate,
-                )
-            } else {
-                autocorrectUndo.disarm()
+            val isPhantomSpaceActive = phantomSpace.determine(text, forceActive = addsOnly)
+            val committed = if (isPhantomSpaceActive) "$SPACE$text" else text
+            phantomSpace.setActive(showComposingRegion = false)
+            tokenRewindTracker.onTokenCommitted(
+                token = text,
+                start = if (isPhantomSpaceActive) start + 1 else start,
+                isRawTyping = false,
+                keyVariation = activeState.keyVariation,
+                packageName = activeInfo.packageName,
+                learnAsCorrection = !isAutoCommit && !activeState.isIncognitoMode,
+                // What the user actually typed: if they erase the engine's word
+                // and type another, THAT pair is the correction worth learning.
+                typedOriginal = if (isAutoCommit && !activeState.isIncognitoMode) tokenBeforeCursor else null,
+            )
+            super.commitText(committed).also {
+                updateLastCommitPosition()
+                // Only the engine's own guesses (they carry the span they judged).
+                // A snippet was asked for by typing its shortcut.
+                if (isAutoCommit && !judgedSpan.isNullOrEmpty()) {
+                    autocorrectUndo.arm(
+                        original = if (isPhantomSpaceActive) "$SPACE$tokenBeforeCursor" else tokenBeforeCursor,
+                        committed = committed,
+                        cursor = activeContent.selection.start,
+                        candidate = candidate,
+                    )
+                } else {
+                    autocorrectUndo.disarm()
+                }
             }
         }
     }
@@ -519,10 +551,14 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         val fixed = FlorisNative.retroWordFix(prev, next) ?: return
         if (fixed == prev) return
         val span = prev.length + 1 + next.length + 1
-        runBlocking {
-            deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = span)
+        val isOwnSpace = autoSpace.isActive(content)
+        asOneEdit {
+            runBlocking {
+                deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = span)
+            }
+            super.commitText("$fixed $next ")
         }
-        super.commitText("$fixed $next ")
+        if (isOwnSpace) markAutoSpace()
         autocorrectUndo.onTextBeforeShifted(fixed.length - prev.length)
         updateLastCommitPosition()
     }
@@ -536,27 +572,32 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
         } else {
             content.textBeforeSelection.takeLastWhile { it.isLetter() || it == '\'' }
         }
-        if (wordPrefix.isNotEmpty()) {
-            runBlocking {
-                deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = wordPrefix.length)
+        return asOneEdit {
+            if (wordPrefix.isNotEmpty()) {
+                runBlocking {
+                    deleteAroundCursor(OperationUnit.CHARACTERS, OperationScope.BEFORE_CURSOR, n = wordPrefix.length)
+                }
             }
-        }
-        val isPhantomSpaceActive = phantomSpace.determine(text)
-        phantomSpace.setActive(showComposingRegion = false)
-        tokenRewindTracker.onTokenCommitted(
-            token = text,
-            start = content.selection.start - wordPrefix.length,
-            isRawTyping = false,
-            keyVariation = activeState.keyVariation,
-            packageName = activeInfo.packageName,
-            learnAsCorrection = !activeState.isIncognitoMode,
-            // What the person had actually typed, so a flick they did not
-            // mean is remembered as the engine's guess and not as their
-            // word (2026-09-19).
-            typedOriginal = wordPrefix.takeIf { it.isNotEmpty() }?.toString(),
-        )
-        return super.commitText("$text$SPACE").also {
-            updateLastCommitPosition()
+            phantomSpace.setActive(showComposingRegion = false)
+            tokenRewindTracker.onTokenCommitted(
+                token = text,
+                start = content.selection.start - wordPrefix.length,
+                isRawTyping = false,
+                keyVariation = activeState.keyVariation,
+                packageName = activeInfo.packageName,
+                learnAsCorrection = !activeState.isIncognitoMode,
+                // What the person had actually typed, so a flick they did not
+                // mean is remembered as the engine's guess and not as their
+                // word (2026-09-19).
+                typedOriginal = wordPrefix.takeIf { it.isNotEmpty() }?.toString(),
+            )
+            val around = activeContent
+            val space = if (needsSpaceBefore(around.textAfterSelection, around.textBeforeSelection + text)) SPACE else ""
+            super.commitText("$text$space").also {
+                updateLastCommitPosition()
+                // The keyboard's own space, so a full stop or a second space takes its place.
+                if (space.isNotEmpty()) markAutoSpace() else autoSpace.setInactive()
+            }
         }
     }
 
@@ -909,8 +950,7 @@ class EditorInstance(context: Context) : AbstractEditorInstance(context) {
          val punctuationRule = nlpManager.getActivePunctuationRule()
          if (!subtypeManager.activeSubtype.primaryLocale.supportsAutoSpace) return false;
          return textBefore.isNotEmpty() &&
-             (punctuationRule.symbolsPrecedingPhantomSpace.contains(textBefore[textBefore.length - 1]) ||
-                 textBefore[textBefore.length - 1].isLetterOrDigit()) &&
+             endsWordForPhantomSpace(textBefore.last(), punctuationRule.symbolsPrecedingPhantomSpace) &&
              (punctuationRule.symbolsFollowingPhantomSpace.contains(text[0]) || text[0].isLetterOrDigit())
     }
 

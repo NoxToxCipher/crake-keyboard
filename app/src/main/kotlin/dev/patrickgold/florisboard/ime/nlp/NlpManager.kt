@@ -17,7 +17,6 @@
 package dev.patrickgold.florisboard.ime.nlp
 
 import android.content.Context
-import android.os.SystemClock
 import android.util.LruCache
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.clipboardManager
@@ -33,15 +32,19 @@ import dev.patrickgold.florisboard.ime.nlp.latin.LatinLanguageProvider
 import dev.patrickgold.florisboard.keyboardManager
 import dev.patrickgold.florisboard.lib.util.NetworkUtils
 import dev.patrickgold.florisboard.subtypeManager
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.florisboard.lib.kotlin.guardedByLock
 import org.florisboard.lib.kotlin.collectLatestIn
 import java.util.concurrent.atomic.AtomicBoolean
@@ -153,6 +156,16 @@ private fun evalSimpleMath(expr: String): String? {
     }.getOrNull()
 }
 
+/** Whether [text] ends with exactly [word], not with a longer word that ends the same ("ion" for "on"). */
+internal fun endsWithWholeWord(text: CharSequence, word: String): Boolean {
+    if (word.isEmpty() || !text.endsWith(word)) return false
+    val before = text.getOrNull(text.length - word.length - 1) ?: return true
+    return !before.isLetter() && before !in "'’"
+}
+
+/** Far longer than a lookup takes, and still too short to feel. */
+private const val MAX_WAIT_FOR_SUGGESTIONS_MS = 150L
+
 class NlpManager(context: Context) {
     private val blankStrRegex = Regex(BLANK_STR_PATTERN)
 
@@ -177,10 +190,20 @@ class NlpManager(context: Context) {
     private val internalSuggestionsGuard = Mutex()
 
     // The in-flight suggestion computation; superseded by each newer request.
-    private var suggestJob: kotlinx.coroutines.Job? = null
-    private var internalSuggestions by Delegates.observable(SystemClock.uptimeMillis() to listOf<SuggestionCandidate>()) { _, _, _ ->
+    private var suggestJob: Job? = null
+    private var suggestedFor: EditorContent? = null
+
+    // Numbers the requests, so that a late answer never replaces a newer one.
+    // The clock did this before, and two requests can share a millisecond.
+    private val requests = AtomicLong()
+
+    /** @property run the unbroken text in front of the cursor that was looked up, or null if none was. */
+    private class Answer(val request: Long, val run: String?, val candidates: List<SuggestionCandidate>)
+
+    private var internalSuggestions by Delegates.observable(Answer(0L, null, emptyList())) { _, _, _ ->
         scope.launch { assembleCandidates() }
     }
+    private val assembleGuard = Mutex()
 
     private val _activeCandidatesFlow = MutableStateFlow(listOf<SuggestionCandidate>())
     val activeCandidatesFlow = _activeCandidatesFlow.asStateFlow()
@@ -305,11 +328,45 @@ class NlpManager(context: Context) {
             || prefs.emoji.suggestionEnabled.get()
             || providerForcesSuggestionOn(subtypeManager.activeSubtype)
 
+    /** [suggest], but leaves a lookup for exactly this [content] to finish: the space bar may be waiting for it. */
+    @Synchronized
+    fun suggestUnlessLookingUp(subtype: Subtype, content: EditorContent) {
+        if (suggestJob?.isActive != true || suggestedFor != content) suggest(subtype, content)
+    }
+
+    /**
+     * Lets the strip catch up with the text. A thumb is on the space bar long
+     * before the answer for the last letter is in, and without it the word
+     * went uncorrected: "rhe" stayed "rhe" for anyone typing at speed.
+     */
+    private fun awaitSuggestions() {
+        val content = editorInstance.activeContent
+        if (content.textBeforeSelection.lastOrNull()?.isWhitespace() != false) return
+        fun lookup() = synchronized(this) {
+            if (suggestedFor != content) suggest(subtypeManager.activeSubtype, content)
+            suggestJob
+        }
+        var job = lookup() ?: return
+        if (job.isCompleted && !job.isCancelled) return
+        runBlocking {
+            withTimeoutOrNull(MAX_WAIT_FOR_SUGGESTIONS_MS) {
+                while (true) {
+                    job.join()
+                    // Cancelled means that a newer lookup took its place, not that there is an answer.
+                    if (!job.isCancelled) break
+                    job = lookup()?.takeIf { it !== job } ?: break
+                }
+            }
+        }
+    }
+
+    @Synchronized
     fun suggest(subtype: Subtype, content: EditorContent) {
-        val reqTime = SystemClock.uptimeMillis()
+        val request = requests.incrementAndGet()
+        suggestedFor = content
         // Latest wins: a rapid keystroke burst (backspace repeat especially)
         // used to stack one full suggestion computation per keystroke — the
-        // reqTime guard discarded stale RESULTS but every superseded job
+        // request guard discarded stale RESULTS but every superseded job
         // still ran to completion, saturating the CPU. Cancel it instead.
         suggestJob?.cancel()
         suggestJob = scope.launch {
@@ -359,29 +416,52 @@ class NlpManager(context: Context) {
                 }
             }
             internalSuggestionsGuard.withLock {
-                if (internalSuggestions.first < reqTime) {
-                    internalSuggestions = reqTime to buildList {
-                        addAll(macroCandidate)
-                        addAll(emojiSuggestions)
-                        addAll(suggestions)
+                if (internalSuggestions.request < request) {
+                    val held = glideAlternatives?.takeIf { (word, _) ->
+                        !content.selection.isSelectionMode && endsWithWholeWord(content.textBeforeSelection, word)
+                    }?.second
+                    if (held == null) glideAlternatives = null
+                    val candidates = if (held != null) {
+                        // Nobody is typing this word, so finishing it is no use.
+                        // What space would do to it still counts ("ill" -> "I'll").
+                        val corrections = suggestions.filter { it.isEligibleForAutoCommit }
+                        corrections + held.filter { alt -> corrections.none { it.text.toString() == alt.text.toString() } }
+                    } else {
+                        macroCandidate + emojiSuggestions + suggestions
                     }
+                    internalSuggestions = Answer(request, unbrokenRun(content), candidates)
                 }
             }
         }
     }
 
     fun suggestDirectly(suggestions: List<SuggestionCandidate>) {
-        val reqTime = SystemClock.uptimeMillis()
-        internalSuggestions = reqTime to suggestions
+        internalSuggestions = Answer(requests.incrementAndGet(), null, suggestions)
+    }
+
+    /**
+     * The word just glided and what else the stroke could have been. The strip
+     * goes on showing these until the text changes. It used to swap them for
+     * completions of the glided word within a few milliseconds.
+     */
+    @Volatile private var glideAlternatives: Pair<String, List<SuggestionCandidate>>? = null
+
+    fun holdGlideAlternatives(word: String, alternatives: List<SuggestionCandidate>) {
+        glideAlternatives = if (word.isEmpty() || alternatives.isEmpty()) null else word to alternatives
     }
 
     fun clearSuggestions() {
-        val reqTime = SystemClock.uptimeMillis()
-        internalSuggestions = reqTime to emptyList()
+        glideAlternatives = null
+        internalSuggestions = Answer(requests.incrementAndGet(), null, emptyList())
     }
 
     fun getAutoCommitCandidate(): SuggestionCandidate? {
-        val candidate = activeCandidates.firstOrNull { it.isEligibleForAutoCommit } ?: return null
+        if (!isSuggestionOn()) return null
+        awaitSuggestions()
+        // Not activeCandidates: that is filled in by a further coroutine.
+        val answer = internalSuggestions
+        val candidate = answer.candidates.firstOrNull { it.isEligibleForAutoCommit } ?: return null
+        val run = unbrokenRun(editorInstance.activeContent)
         // Hunt 2026-09-18 (finding 25): suggest() is latest-wins and
         // asynchronous, and an in-flight JNI call cannot be cancelled, so
         // activeCandidates can still hold the answer for an earlier prefix
@@ -389,13 +469,19 @@ class NlpManager(context: Context) {
         // "known"). A stamped word candidate is only good for the exact
         // trailing run it was computed for; anything else is stale and the
         // typed text stands.
-        val judgedSpan = (candidate as? WordSuggestionCandidate)?.replacesText ?: return candidate
-        val run = editorInstance.activeContent.textBeforeSelection.takeLastWhile { !it.isWhitespace() }
+        // One without a span is a shortcut the person typed. It stands for the
+        // whole run it was found for and for no other: a second quick space put
+        // "on my way" in twice.
+        val judgedSpan = (candidate as? WordSuggestionCandidate)?.replacesText
+            ?: return candidate.takeIf { run.isNotEmpty() && run == answer.run }
         if (!run.endsWith(judgedSpan)) return null
         val before = run.getOrNull(run.length - judgedSpan.length - 1)
         if (before != null && (before.isLetter() || before == '\'')) return null
         return candidate
     }
+
+    private fun unbrokenRun(content: EditorContent): String =
+        content.textBeforeSelection.takeLastWhile { !it.isWhitespace() }
 
     /** The user erased [typed] and wrote [meant] in its place. */
     fun learnCorrection(typed: String, meant: String) {
@@ -417,7 +503,7 @@ class NlpManager(context: Context) {
         return true
     }
 
-    private suspend fun assembleCandidates() {
+    private suspend fun assembleCandidates(): Unit = assembleGuard.withLock {
         val candidates = when {
             isSuggestionOn() -> {
                 clipboardSuggestionProvider.suggest(
@@ -429,7 +515,7 @@ class NlpManager(context: Context) {
                 ).ifEmpty {
                     buildList {
                         internalSuggestionsGuard.withLock {
-                            addAll(internalSuggestions.second)
+                            addAll(internalSuggestions.candidates)
                         }
                     }
                 }

@@ -87,12 +87,17 @@ abstract class AbstractEditorInstance(context: Context) {
 
     private val _activeContentFlow = MutableStateFlow(EditorContent.Unspecified)
     val activeContentFlow = _activeContentFlow.asStateFlow()
+
+    /** [activeContent] as it changes: what the keyboard just wrote, without waiting for the app to confirm it. */
+    val newestContentFlow get() = _newestContentFlow.asStateFlow()
+    private val _newestContentFlow = MutableStateFlow(EditorContent.Unspecified)
     inline var activeContent: EditorContent
         get() = expectedContent() ?: activeContentFlow.value
         private set(v) {
             _activeContentFlow.value = v
+            _newestContentFlow.value = expectedContent() ?: v
         }
-    private val expectedContentQueue = ExpectedContentQueue()
+    private val expectedContentQueue = ExpectedContentQueue(onPush = { _newestContentFlow.value = it })
     private val _lastCommitPosition = LastCommitPosition()
     val lastCommitPosition
         get() = LastCommitPosition(_lastCommitPosition)
@@ -226,6 +231,7 @@ abstract class AbstractEditorInstance(context: Context) {
         activeCursorCapsMode = InputAttributes.CapsMode.NONE
         activeContent = EditorContent.Unspecified
         runBlocking { expectedContentQueue.clear() }
+        _newestContentFlow.value = activeContent
         _lastCommitPosition.reset()
     }
 
@@ -423,10 +429,10 @@ abstract class AbstractEditorInstance(context: Context) {
         val ic = currentInputConnection() ?: return false
         val content = activeContent
         val composing = content.composing
+        // Before the batch: one that is never ended keeps the app from reporting anything.
+        if (activeInfo.isRawInputEditor || composing.isNotValid) return false
         ic.beginBatchEdit()
-        if (activeInfo.isRawInputEditor || composing.isNotValid) {
-            return false
-        } else runBlocking {
+        runBlocking {
             val newSelection = EditorRange.cursor(composing.end + (text.length - content.composingText.length))
             val newContent = content.generateCopy(
                 selection = newSelection,
@@ -682,7 +688,7 @@ abstract class AbstractEditorInstance(context: Context) {
         return true
     }
 
-    private class ExpectedContentQueue {
+    private class ExpectedContentQueue(private val onPush: (EditorContent) -> Unit) {
         private val list = guardedByLock { mutableListOf<EditorContent>() }
 
         // Lock-free cache of list.lastOrNull(), republished under the lock on every mutation.
@@ -714,6 +720,7 @@ abstract class AbstractEditorInstance(context: Context) {
                 list.add(item)
                 newest = item
             }
+            onPush(item)
         }
 
         suspend fun clear() {

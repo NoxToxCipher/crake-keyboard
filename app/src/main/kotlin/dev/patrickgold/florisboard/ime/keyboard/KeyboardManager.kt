@@ -42,6 +42,7 @@ import dev.patrickgold.florisboard.ime.editor.FlorisEditorInfo
 import dev.patrickgold.florisboard.ime.editor.ImeOptions
 import dev.patrickgold.florisboard.ime.editor.InputAttributes
 import dev.patrickgold.florisboard.ime.editor.OperationUnit
+import dev.patrickgold.florisboard.ime.editor.needsSpaceBefore
 import dev.patrickgold.florisboard.ime.input.CapitalizationBehavior
 import dev.patrickgold.florisboard.ime.input.InputEventDispatcher
 import dev.patrickgold.florisboard.ime.input.InputKeyEventReceiver
@@ -115,6 +116,24 @@ private fun endsWithSentenceTerminator(s: String): Boolean {
     }
     return true
 }
+private val NoSentenceVariations = setOf(
+    InputAttributes.Variation.PASSWORD,
+    InputAttributes.Variation.VISIBLE_PASSWORD,
+    InputAttributes.Variation.WEB_PASSWORD,
+    InputAttributes.Variation.URI,
+    InputAttributes.Variation.EMAIL_ADDRESS,
+    InputAttributes.Variation.WEB_EMAIL_ADDRESS,
+    InputAttributes.Variation.FILTER,
+)
+
+/**
+ * Whether the keyboard may start a sentence with a capital of its own accord.
+ * Passwords and addresses hold no sentences, and when the text is not known
+ * there is no telling where one starts. The field can still ask for capitals.
+ */
+internal fun allowsSentenceCapital(field: InputAttributes, isTextKnown: Boolean): Boolean =
+    isTextKnown && field.type == InputAttributes.Type.TEXT && field.variation !in NoSentenceVariations
+
 private fun isSentenceWhitespace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\u000C' || c == '\r'
 
@@ -197,8 +216,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             clipboardManager.primaryClipFlow.collectLatestIn(scope) {
                 updateActiveEvaluators()
             }
-            editorInstance.activeContentFlow.collectIn(scope) { content ->
-                resetSuggestions(content)
+            editorInstance.newestContentFlow.collectIn(scope) { content ->
+                resetSuggestions(content, unlessLookingUp = true)
             }
             prefs.devtools.enabled.asFlow().collectLatestIn(scope) {
                 reevaluateDebugFlags()
@@ -248,12 +267,14 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
 
     fun reevaluateInputShiftState() {
         if (activeState.inputShiftState != InputShiftState.CAPS_LOCK && !inputEventDispatcher.isPressed(KeyCode.SHIFT)) {
-            val textBefore = editorInstance.activeContent.textBeforeSelection
-            val isSentenceStart = textBefore.isEmpty() ||
+            val content = editorInstance.activeContent
+            val textBefore = content.textBeforeSelection
+            val isSentenceStart = allowsSentenceCapital(editorInstance.activeInfo.inputAttributes, content.selection.isValid) &&
+                (textBefore.isEmpty() ||
                 textBefore.endsWith(". ") || textBefore.endsWith("? ") || textBefore.endsWith("! ") ||
                 textBefore.endsWith(".\n") || textBefore.endsWith("?\n") || textBefore.endsWith("!\n") ||
                 textBefore.endsWith("\n") ||
-                endsWithSentenceTerminator(textBefore)
+                endsWithSentenceTerminator(textBefore))
 
             val shift = prefs.correction.autoCapitalization.get()
                 && subtypeManager.activeSubtype.primaryLocale.supportsCapitalization
@@ -265,12 +286,16 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         }
     }
 
-    fun resetSuggestions(content: EditorContent) {
+    fun resetSuggestions(content: EditorContent, unlessLookingUp: Boolean = false) {
         if (!(activeState.isComposingEnabled || nlpManager.isSuggestionOn())) {
             nlpManager.clearSuggestions()
             return
         }
-        nlpManager.suggest(subtypeManager.activeSubtype, content)
+        if (unlessLookingUp) {
+            nlpManager.suggestUnlessLookingUp(subtypeManager.activeSubtype, content)
+        } else {
+            nlpManager.suggest(subtypeManager.activeSubtype, content)
+        }
     }
 
     /**
@@ -344,7 +369,10 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
         // revert-then-accept correction). The engine's own auto-commit is
         // not the user's phrasing, and learning it fed every wrong guess
         // back as evidence (review 2026-09-13).
-        if (!isAutoCommit && (!activeState.isIncognitoMode || candidate is ClipboardSuggestionCandidate)) {
+        // A password field teaches nothing either: a passphrase completed from
+        // the strip came back later as the next word in an ordinary message.
+        val mayLearn = !activeState.isIncognitoMode && activeState.keyVariation != KeyVariation.PASSWORD
+        if (!isAutoCommit && (mayLearn || candidate is ClipboardSuggestionCandidate)) {
             scope.launch {
                 candidate.sourceProvider?.notifySuggestionAccepted(subtypeManager.activeSubtype, candidate)
             }
@@ -393,7 +421,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
             is ClipboardSuggestionCandidate -> editorInstance.commitClipboardItem(candidate.clipboardItem)
             else -> {
                 editorInstance.commitCompletion(candidate, isAutoCommit = isAutoCommit)
-                if (withSpace) {
+                val content = editorInstance.activeContent
+                if (withSpace && needsSpaceBefore(content.textAfterSelection, content.textBeforeSelection)) {
                     editorInstance.commitAutoSpace()
                 }
             }

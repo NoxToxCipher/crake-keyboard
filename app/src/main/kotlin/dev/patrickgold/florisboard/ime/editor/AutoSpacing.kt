@@ -56,3 +56,26 @@ internal fun wantsSpaceAfter(mark: Char, before: String, marks: String): Boolean
         else -> run.none { it.isDigit() }
     }
 }
+
+/** An apostrophe that belongs to the word in front of it ("|'s car"), not one that opens a quote ("|'no'"). */
+private val WordEnding = """^['\u2019](?:s|t|d|m|ll|re|ve)?(?!\p{L})""".toRegex()
+
+/**
+ * Whether a word put between [before] and [next] needs a space after it. In
+ * the middle of a line it often has one already. The end of a line is like the
+ * end of the text: a line break does not part the next word from this one.
+ */
+internal fun needsSpaceBefore(next: CharSequence, before: String = ""): Boolean {
+    val first = next.firstOrNull() ?: return true
+    return when {
+        first == '\n' || first == '\r' -> true
+        first == '"' -> quoteOpens(before)
+        WordEnding.containsMatchIn(next) -> false
+        else -> !first.isWhitespace() && first !in ".,?!;:)]}-\u2013\u2014\u2026\u201D\u00BB"
+    }
+}
+
+/** Whether a word glided right after [last] stands apart from it: after a word, one of [marks], or an emoji. */
+internal fun endsWordForPhantomSpace(last: Char, marks: CharSequence): Boolean =
+    last in marks || last.isLetterOrDigit() || last.isLowSurrogate() || last == '\uFE0F' || last == '\u20E3' ||
+        last.category == CharCategory.OTHER_SYMBOL

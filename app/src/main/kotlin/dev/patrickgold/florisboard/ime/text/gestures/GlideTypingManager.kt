@@ -235,12 +235,15 @@ class GlideTypingManager(private val context: Context) : GlideTypingGesture.List
                 // actually being committed; a commit blocked by the
                 // stray-flick guard keeps all candidates visible.
                 val firstShownIndex = if (commit && commitSafe && suggestions.isNotEmpty()) 1 else 0
+                val committed = if (firstShownIndex == 1) keyboardManager.fixCase(suggestions.first()) else null
                 val suggestionList = buildList {
                     suggestions.subList(
                         firstShownIndex,
                         maxSuggestionsToShow.coerceAtMost(suggestions.size).coerceAtLeast(firstShownIndex)
                     ).map { keyboardManager.fixCase(it) }.forEach {
-                        add(WordSuggestionCandidate(it, confidence = 1.0))
+                        // Tapping one swaps it for the word just glided, and nothing in front of
+                        // that. With no word typed there is nothing to swap, only one to add.
+                        add(WordSuggestionCandidate(it, confidence = 1.0, replacesText = committed ?: ""))
                     }
                 }
 
@@ -250,7 +253,9 @@ class GlideTypingManager(private val context: Context) : GlideTypingGesture.List
                     // thumb traces the synthetic eval cannot imagine, turned
                     // into replayable specimens (adb logcat -s CrakeGlideTrace).
                     // Never in incognito - typed content stays unlogged there.
-                    if (BuildConfig.DEBUG && !keyboardManager.activeState.isIncognitoMode) {
+                    if (BuildConfig.DEBUG && prefs.devtools.flightRecorderEnabled.get() &&
+                        !keyboardManager.activeState.isIncognitoMode
+                    ) {
                         val top = suggestions.take(3).joinToString(",")
                         val startT = pts.firstOrNull()?.timestamp ?: 0L
                         pts.chunked(150).forEachIndexed { ci, chunk ->
@@ -308,6 +313,7 @@ class GlideTypingManager(private val context: Context) : GlideTypingGesture.List
                         keyVariation = keyboardManager.activeState.keyVariation,
                         packageName = editorInstance.activeInfo.packageName,
                     )
+                    nlpManager.holdGlideAlternatives(committed.orEmpty(), suggestionList)
                     keyboardManager.commitGesture(suggestions.first())
                 }
                 callback.invoke(true)
