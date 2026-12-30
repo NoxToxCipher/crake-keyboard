@@ -60,7 +60,7 @@ object DiagnosticSyncManager {
     }.getOrDefault(Long.MAX_VALUE)
     private const val LOCAL_RETENTION_MS = 7L * 24 * 60 * 60 * 1000
 
-    private fun sprintOver(): Boolean = System.currentTimeMillis() > SPRINT_END_MS
+    fun isSprintOver(): Boolean = System.currentTimeMillis() > SPRINT_END_MS
 
     sealed interface SyncStatus {
         data object Idle : SyncStatus
@@ -84,7 +84,7 @@ object DiagnosticSyncManager {
     private fun startPeriodicSyncLoop() {
         scope.launch {
             while (isActive) {
-                if (sprintOver()) {
+                if (isSprintOver()) {
                     // Sprint closed: stop collecting, turn the pref off, and
                     // sweep any local bundles that remain.
                     if (prefs.updater.logSyncEnabled.get()) prefs.updater.logSyncEnabled.set(false)
@@ -129,6 +129,13 @@ object DiagnosticSyncManager {
 
     fun performSync(silent: Boolean = false) {
         val context = appContext ?: return
+        // Every way of sending ends here, so this is where the end of the
+        // sprint has to hold: joining late, "sync now" and closing the keyboard
+        // all used to get past it (2026-12-31).
+        if (isSprintOver()) {
+            _status.value = if (silent) SyncStatus.Idle else SyncStatus.Error("The testing round is over. Nothing was sent.")
+            return
+        }
         scope.launch {
             _status.value = SyncStatus.Syncing
             val result = packageAndSyncLogs(context)

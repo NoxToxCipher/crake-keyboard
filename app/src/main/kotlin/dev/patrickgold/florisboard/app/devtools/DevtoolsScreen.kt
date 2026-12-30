@@ -594,6 +594,7 @@ fun DevtoolsScreen() = FlorisScreen {
             summary = "Syncs on-device accuracy and correction stats every 20 minutes for AI analysis & destruction",
             icon = Icons.Default.Refresh,
             accentColor = ElectricCyan,
+            visibleIf = { !dev.patrickgold.florisboard.ime.nlp.DiagnosticSyncManager.isSprintOver() },
         )
         val diagStatus by dev.patrickgold.florisboard.ime.nlp.DiagnosticSyncManager.status.collectFlowAsState()
         Card(

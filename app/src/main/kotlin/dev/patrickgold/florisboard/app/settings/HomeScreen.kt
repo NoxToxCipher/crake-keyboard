@@ -148,7 +148,8 @@ fun HomeScreen() = FlorisScreen {
         val hasCustomTesterName = currentTesterName.isNotBlank() && !currentTesterName.equals("Tester", ignoreCase = true)
         var showTesterModal by remember {
             mutableStateOf(
-                !testerOnboardingDismissed && !testerNameConfirmed && !hasCustomTesterName
+                !DiagnosticSyncManager.isSprintOver() &&
+                    !testerOnboardingDismissed && !testerNameConfirmed && !hasCustomTesterName
             )
         }
         androidx.compose.runtime.LaunchedEffect(hasCustomTesterName) {
@@ -431,20 +432,22 @@ fun HomeScreen() = FlorisScreen {
                                 color = CyberEmerald,
                                 fontFamily = FontFamily.Monospace,
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(CyberEmerald.copy(alpha = 0.15f))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "ACTIVE SPRINT",
-                                    color = CyberEmerald,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                )
+                            if (!DiagnosticSyncManager.isSprintOver()) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(CyberEmerald.copy(alpha = 0.15f))
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "ACTIVE SPRINT",
+                                        color = CyberEmerald,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(2.dp))
