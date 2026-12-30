@@ -40,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,7 @@ import dev.patrickgold.florisboard.lib.compose.CrakeListPreference
 import dev.patrickgold.florisboard.lib.compose.CrakeRadioPreference
 import dev.patrickgold.florisboard.lib.compose.CrakeSectionHeader
 import dev.patrickgold.florisboard.lib.compose.FlorisScreen
+import dev.patrickgold.jetpref.datastore.model.collectAsState
 import dev.patrickgold.jetpref.datastore.ui.DialogSliderPreference
 import dev.patrickgold.jetpref.datastore.ui.ExperimentalJetPrefDatastoreUi
 import org.florisboard.lib.android.AndroidVersion
@@ -71,11 +73,12 @@ private val TextMuted = Color(0xFF94A3B8)
 @OptIn(ExperimentalJetPrefDatastoreUi::class)
 @Composable
 fun ClipboardScreen() = FlorisScreen {
-    title = "Encrypted Clipboard Vault"
+    title = "Clipboard"
     previewFieldVisible = true
 
     content {
-        // Hero Banner Card: Zero-Knowledge Encrypted Vault
+        val isAutoWipeOn by prefs.clipboard.historyAutoCleanOldEnabled.collectAsState()
+        // Where the clips are kept
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,14 +109,15 @@ fun ClipboardScreen() = FlorisScreen {
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "AIR-GAPPED ENCRYPTED VAULT",
+                            text = "KEPT ON THIS PHONE",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = Color.White,
                         )
                         Text(
-                            text = "ChaCha20-Poly1305 on-device encrypted clipboard sandbox with ephemeral auto-burn",
+                            text = "Clips stay in Crake's private storage, where other apps cannot read them. " +
+                                "They are not encrypted.",
                             fontSize = 11.sp,
                             color = TextMuted,
                         )
@@ -141,7 +145,7 @@ fun ClipboardScreen() = FlorisScreen {
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "ISOLATED SANDBOX",
+                                text = "PRIVATE STORAGE",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
@@ -157,7 +161,7 @@ fun ClipboardScreen() = FlorisScreen {
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = "AUTO-SHRED ACTIVE",
+                            text = if (isAutoWipeOn) "AUTO-WIPE ON" else "AUTO-WIPE OFF",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -168,12 +172,12 @@ fun ClipboardScreen() = FlorisScreen {
             }
         }
 
-        // 1. ISOLATED VAULT STORAGE
-        CrakeSectionHeader(title = "ChaCha20-Poly1305 Encrypted Vault", badgeText = "ENCRYPTED", accentColor = ElectricCyan)
+        // 1. STORAGE
+        CrakeSectionHeader(title = "Clipboard Storage", badgeText = "ON DEVICE", accentColor = ElectricCyan)
         CrakeRadioPreference(
             pref = prefs.clipboard.useInternalClipboard,
-            title = "Internal Encrypted Storage",
-            summary = "Store clips in private AES-GCM / ChaCha20 sandbox isolated from background apps",
+            title = "Crake's Own Clipboard",
+            summary = "Copy and paste through Crake instead of the phone's shared clipboard",
             icon = Icons.Default.Lock,
             accentColor = CyberEmerald,
         )
@@ -202,7 +206,7 @@ fun ClipboardScreen() = FlorisScreen {
         CrakeRadioPreference(
             pref = prefs.clipboard.historyAutoCleanOldEnabled,
             title = "Ephemeral Auto-Wipe Timer",
-            summary = "Automatically shred copied clips after the configured timeout",
+            summary = "Delete copied clips after the time set below",
             icon = Icons.Default.Timer,
             accentColor = CyberEmerald,
         )

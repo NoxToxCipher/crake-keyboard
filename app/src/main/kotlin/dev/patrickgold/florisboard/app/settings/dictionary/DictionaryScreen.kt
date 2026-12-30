@@ -65,11 +65,11 @@ fun DictionaryScreen() = FlorisScreen {
     val navController = LocalNavController.current
 
     content {
-        // 1. CRAKE ENCRYPTED USER DICTIONARY
-        CrakeSectionHeader(title = "Crake Internal Vocabulary", badgeText = "ENCRYPTED", accentColor = CyberEmerald)
+        // 1. CRAKE USER DICTIONARY
+        CrakeSectionHeader(title = "Crake Internal Vocabulary", badgeText = "ON DEVICE", accentColor = CyberEmerald)
         CrakeRadioPreference(
             pref = prefs.dictionary.enableFlorisUserDictionary,
-            title = "Encrypted Local User Dictionary",
+            title = "Crake User Dictionary",
             summary = "Private offline SQLite word list for learned vocabulary and custom shortcuts",
             icon = Icons.Default.Lock,
             accentColor = CyberEmerald,

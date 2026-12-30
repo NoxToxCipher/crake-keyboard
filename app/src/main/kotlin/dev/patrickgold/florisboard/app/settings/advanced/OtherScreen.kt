@@ -65,7 +65,7 @@ private val TextMuted = Color(0xFF94A3B8)
 
 @Composable
 fun OtherScreen() = FlorisScreen {
-    title = "Decoy Profiles & Security Tools"
+    title = "Backup & Other Tools"
     previewFieldVisible = false
 
     val navController = LocalNavController.current
@@ -97,13 +97,13 @@ fun OtherScreen() = FlorisScreen {
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "Air-Gapped Vault Security",
+                            text = "Backup and tools",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.5.sp,
                             color = Color.White,
                         )
                         Text(
-                            text = "Zero Network • Duress Shred • Encrypted Storage",
+                            text = "Settings backup, hardware keyboard, developer options",
                             fontSize = 11.sp,
                             color = TextMuted,
                         )
@@ -116,7 +116,7 @@ fun OtherScreen() = FlorisScreen {
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        text = "SECURE",
+                        text = "ON DEVICE",
                         color = CyberEmerald,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
@@ -126,7 +126,7 @@ fun OtherScreen() = FlorisScreen {
             }
         }
 
-        // 1. DECOY & AIR-GAP REPLICATION
+        // 1. OPTICAL QR
         CrakeSectionHeader(title = "Air-Gapped Sync & Replication", badgeText = "OPTICAL", accentColor = CyberEmerald)
         Card(
             modifier = Modifier
@@ -229,7 +229,7 @@ fun OtherScreen() = FlorisScreen {
 
         // 3. BACKUP & RESTORE ARCHIVES
         Spacer(modifier = Modifier.height(10.dp))
-        CrakeSectionHeader(title = "Local Encrypted Backups", badgeText = "ARCHIVES", accentColor = CyberEmerald)
+        CrakeSectionHeader(title = "Local Backups", badgeText = "ARCHIVES", accentColor = CyberEmerald)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -269,7 +269,8 @@ fun OtherScreen() = FlorisScreen {
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Save encrypted local backup of settings and dictionary",
+                        text = "Save settings, themes and (if ticked) the clipboard to a zip file. " +
+                            "Not encrypted. Does not include your dictionary.",
                         fontSize = 11.5.sp,
                         color = TextMuted,
                         lineHeight = 14.sp,

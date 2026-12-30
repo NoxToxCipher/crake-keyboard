@@ -1372,17 +1372,17 @@ fun HomeScreen() = FlorisScreen {
         )
         CrakeNavTile(
             icon = Icons.Default.Security,
-            title = "Decoy Profiles & Duress PIN",
-            summary = "Dual-profile decoy vault, duress trigger & panic zeroize",
-            badgeText = "AIR-GAP",
+            title = "Backup & Other Tools",
+            summary = "Back up and restore settings, hardware keyboard, developer options",
+            badgeText = "TOOLS",
             accentColor = CyberEmerald,
             onClick = { navController.navigate(Routes.Settings.Other) },
         )
         CrakeNavTile(
             icon = Icons.AutoMirrored.Outlined.Assignment,
-            title = "Encrypted Clipboard Vault",
-            summary = "ChaCha20-Poly1305 encrypted storage & auto-destruct",
-            badgeText = "ENCRYPTED",
+            title = "Clipboard",
+            summary = "History, automatic wiping and paste suggestions",
+            badgeText = "ON DEVICE",
             accentColor = ElectricCyan,
             onClick = { navController.navigate(Routes.Settings.Clipboard) },
         )

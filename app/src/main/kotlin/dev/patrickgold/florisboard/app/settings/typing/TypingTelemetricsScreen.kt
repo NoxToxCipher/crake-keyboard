@@ -72,12 +72,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.nlp.FlightRecorderManager
 import dev.patrickgold.florisboard.ime.nlp.TelemetricsTimeWindow
 import dev.patrickgold.florisboard.ime.nlp.TrendDirection
 import dev.patrickgold.florisboard.ime.nlp.TypingTelemetricsManager
 import dev.patrickgold.florisboard.lib.compose.CrakeSectionHeader
 import dev.patrickgold.florisboard.lib.compose.FlorisScreen
+import dev.patrickgold.jetpref.datastore.model.collectAsState
 import kotlinx.coroutines.launch
 import org.florisboard.lib.android.showShortToast
 import java.util.Locale
@@ -101,12 +103,22 @@ fun TypingTelemetricsScreen() = FlorisScreen {
     val metrics = timeSeries.currentMetrics
     var liveTestText by remember { mutableStateOf("") }
     var isPurging by remember { mutableStateOf(false) }
+    val prefs by FlorisPreferenceStore
+    val isRecording by prefs.devtools.flightRecorderEnabled.collectAsState()
 
     LaunchedEffect(Unit) {
         TypingTelemetricsManager.refreshTelemetrics(context)
     }
 
     content {
+        if (!isRecording) {
+            Text(
+                text = "Recording is off, so there is nothing new to measure. Anything shown here is from before it was turned off.",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                fontSize = 12.sp,
+                color = TextMuted,
+            )
+        }
         // 1. Time Window Segmented Selector
         Card(
             modifier = Modifier
