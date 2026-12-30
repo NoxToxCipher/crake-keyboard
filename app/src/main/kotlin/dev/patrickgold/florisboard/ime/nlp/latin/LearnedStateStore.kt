@@ -19,6 +19,9 @@ package dev.patrickgold.florisboard.ime.nlp.latin
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -68,27 +71,75 @@ object CrakeCrypto {
  * the sealed file wins; if only the legacy plaintext exists it is read
  * once, and the next save writes sealed and deletes the plaintext.
  */
-class LearnedStateStore(private val filesDir: File, private val name: String) {
+class LearnedStateStore(
+    private val filesDir: File,
+    private val name: String,
+    private val key: (create: Boolean) -> SecretKey? = ::keystoreKey,
+) {
     private val sealedFile get() = File(filesDir, "$name.enc")
     private val legacyFile get() = File(filesDir, name)
     private val aad get() = "crake-$name-v1".toByteArray()
 
+    private var isRestored = false
+    private var failures = 0
+
+    /** @throws Exception if there is a file and it cannot be opened, which is not the same as having none. */
+    @Synchronized
     fun load(): ByteArray? {
-        try {
-            if (sealedFile.exists()) {
-                return CrakeCrypto.unseal(key(), sealedFile.readBytes(), aad)
-            }
-            if (legacyFile.exists()) {
-                return legacyFile.readBytes()
-            }
-        } catch (_: Exception) {
+        if (sealedFile.exists()) {
+            val key = checkNotNull(key(false)) { "no key for $name" }
+            return checkNotNull(CrakeCrypto.unseal(key, sealedFile.readBytes(), aad)) { "$name does not open" }
         }
-        return null
+        return if (legacyFile.exists()) legacyFile.readBytes() else null
     }
 
+    /**
+     * Hands what was saved to [import], which answers below zero to refuse it.
+     * A keystore that is busy for a moment looks like a file that does not
+     * open, so that gets several tries. After them, and for a refused file,
+     * learning starts afresh and the old file is kept under another name.
+     *
+     * @return whether it is safe to save. Until then a save would put next to
+     *  nothing in place of everything.
+     */
+    @Synchronized
+    fun restore(import: (ByteArray) -> Int): Boolean {
+        if (isRestored) return true
+        try {
+            load()?.let { if (import(it) < 0) setAside() }
+            isRestored = true
+        } catch (_: Exception) {
+            if (++failures >= MAX_TRIES) {
+                setAside()
+                isRestored = true
+            }
+        }
+        return isRestored
+    }
+
+    private fun setAside() {
+        val file = if (sealedFile.exists()) sealedFile else legacyFile
+        try {
+            Files.move(file.toPath(), File(filesDir, "$name.unreadable").toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            // Never let persistence failures reach the typing path.
+        }
+    }
+
+    @Synchronized
     fun save(data: ByteArray) {
         try {
-            sealedFile.writeBytes(CrakeCrypto.seal(key(), data, aad))
+            // Written beside the old file and swapped in whole, so that being
+            // stopped half way through leaves the old one instead of neither.
+            val fresh = File(filesDir, "$name.enc.tmp")
+            FileOutputStream(fresh).use {
+                it.write(CrakeCrypto.seal(checkNotNull(key(true)), data, aad))
+                it.fd.sync()
+            }
+            Files.move(
+                fresh.toPath(), sealedFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
+            )
             if (legacyFile.exists()) {
                 legacyFile.delete()
             }
@@ -97,21 +148,25 @@ class LearnedStateStore(private val filesDir: File, private val name: String) {
         }
     }
 
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build()
-        )
-        return generator.generateKey()
-    }
-
     companion object {
-        private const val KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "crake_learned_state"
+        const val MAX_TRIES = 5
     }
+}
+
+private const val KEYSTORE = "AndroidKeyStore"
+private const val KEY_ALIAS = "crake_learned_state"
+
+/** Makes a key only to save with: a new one opens nothing that was saved before. */
+private fun keystoreKey(create: Boolean): SecretKey? {
+    val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    if (!create) return null
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+    generator.init(
+        KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+    )
+    return generator.generateKey()
 }

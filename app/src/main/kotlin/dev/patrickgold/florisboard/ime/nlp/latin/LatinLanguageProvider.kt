@@ -19,6 +19,7 @@ package dev.patrickgold.florisboard.ime.nlp.latin
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.os.UserManagerCompat
 import dev.patrickgold.florisboard.appContext
 import dev.patrickgold.florisboard.ime.core.Subtype
 import dev.patrickgold.florisboard.ime.dictionary.DictionaryManager
@@ -46,6 +47,7 @@ import org.florisboard.libnative.FlorisNative
 class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProvider {
     companion object {
         const val ProviderId = "org.florisboard.nlp.providers.latin"
+        private const val RESTORE_RETRY_MS = 10_000L
     }
 
     private val appContext by context.appContext()
@@ -59,6 +61,10 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
      * ensureLoaded() re-ran the full blob load. Guarded by the wordData lock.
      */
     private var dictLoaded = false
+
+    private val learnedLock = Any()
+    private var learnedRestored = false
+    private var nextRestoreAt = 0L
 
     override val providerId = ProviderId
 
@@ -85,6 +91,38 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 }
             }
         }
+        // After the dictionary: what was learned is weighed against it.
+        restoreLearnedIfPossible()
+    }
+
+    /**
+     * Restores what the user has taught this keyboard (learned words and
+     * correction habits) once. Android may start it before the phone is
+     * unlocked for the first time, when its files cannot be read yet. That
+     * used to count as "nothing learned", and the next lesson was saved over
+     * everything.
+     *
+     * @return whether it is safe to save.
+     */
+    private fun restoreLearnedIfPossible(): Boolean = synchronized(learnedLock) {
+        if (learnedRestored) return true
+        if (!FlorisNative.isAvailable() || !UserManagerCompat.isUserUnlocked(appContext)) return false
+        // Asked for on every keystroke, so a failed try rests before the next.
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextRestoreAt) return false
+        val words = learnedStore.restore {
+            FlorisNative.importLearned(it).also { n -> Log.i("CrakeStartup", "learned state restored: $n words") }
+        }
+        val offsets = offsetsStore.restore {
+            FlorisNative.importTouchOffsets(it).also { n -> Log.i("CrakeStartup", "touch offsets restored: $n keys") }
+        }
+        nativeSuggestCache.evictAll()
+        learnedRestored = words && offsets
+        if (!learnedRestored) {
+            Log.w("CrakeStartup", "learned state not readable yet (words=$words, touch=$offsets)")
+            nextRestoreAt = now + RESTORE_RETRY_MS
+        }
+        return learnedRestored
     }
 
     /**
@@ -128,21 +166,6 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                 )
             } catch (e: Exception) {
                 flogDebug { "CRKB bigram load failed (context re-ranking off): ${e.message}" }
-            }
-            // Restore what the user has taught this keyboard (learned words
-            // + correction habits). App-private file; absent on first run.
-            try {
-                learnedStore.load()?.let {
-                    val restored = FlorisNative.importLearned(it)
-                    nativeSuggestCache.evictAll()
-                    Log.i("CrakeStartup", "learned state restored: $restored words")
-                }
-                offsetsStore.load()?.let {
-                    val keys = FlorisNative.importTouchOffsets(it)
-                    Log.i("CrakeStartup", "touch offsets restored: $keys keys")
-                }
-            } catch (e: Exception) {
-                flogDebug { "learned state restore failed: ${e.message}" }
             }
             true
         } catch (e: Exception) {
@@ -268,11 +291,18 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
             // auto-committed — the user taps it deliberately and BOTH
             // fragments are replaced (see MergedWordSuggestionCandidate).
             if (FlorisNative.isAvailable() && prevToken.isNotEmpty()) {
+                // The engine answers in small letters: "Cha ged" is "Changed". A lone "I"
+                // is a capital by itself, except where a sentence starts ("I nstead").
+                fun recase(merged: String, first: String, firstStart: Int): String {
+                    val keeps = first[0].isUpperCase() &&
+                        (first != "I" || isSentenceStart(fullText, fullText.substring(firstStart)))
+                    return if (keeps) merged.replaceFirstChar { it.uppercase() } else merged
+                }
                 val merged = FlorisNative.mergeRepair(prevToken, query, precedingToken)
                 if (merged != null) {
                     add(
                         MergedWordSuggestionCandidate(
-                            text = merged,
+                            text = recase(merged, prevToken, prevStart),
                             secondaryText = "$prevToken $query",
                             confidence = 0.9,
                             sourceProvider = this@LatinLanguageProvider,
@@ -287,7 +317,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
                     if (merged3 != null) {
                         add(
                             MergedWordSuggestionCandidate(
-                                text = merged3,
+                                text = recase(merged3, precedingToken, precStart),
                                 secondaryText = "$precedingToken $prevToken $query",
                                 confidence = 0.9,
                                 sourceProvider = this@LatinLanguageProvider,
@@ -528,6 +558,7 @@ class LatinLanguageProvider(context: Context) : SpellingProvider, SuggestionProv
         // words, personal bigrams, and rejected corrections, and serving
         // them stale would resurrect autocorrects the user just rejected.
         nativeSuggestCache.evictAll()
+        if (!restoreLearnedIfPossible()) return
         try {
             val data = FlorisNative.exportLearned() ?: return
             learnedStore.save(data)
