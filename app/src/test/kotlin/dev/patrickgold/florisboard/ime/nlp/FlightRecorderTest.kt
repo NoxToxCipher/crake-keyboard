@@ -212,4 +212,10 @@ class FlightRecorderTest : FunSpec({
             tempFile.delete()
         }
     }
+
+    test("a feedback report takes only recent records") {
+        val old = """{"timestamp":1000,"time":"x","contextBefore":"timestamp"}"""
+        val new = """{"timestamp":5000,"time":"x"}"""
+        FlightRecorderManager.recordsSince(listOf(old, new, "{}", ""), since = 2000) shouldBe listOf(new)
+    }
 })

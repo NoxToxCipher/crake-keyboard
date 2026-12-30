@@ -168,7 +168,9 @@ fun TesterFeedbackScreen() = FlorisScreen {
     var selectedCategory by remember { mutableStateOf(FeedbackCategory.BUG_REPORT) }
     var titleText by remember { mutableStateOf("") }
     var descriptionText by remember { mutableStateOf("") }
-    var attachFlightLogs by remember { mutableStateOf(true) }
+    // With the recorder off there is only old typing left to send.
+    val isRecorderOn = remember { prefs.devtools.flightRecorderEnabled.get() }
+    var attachFlightLogs by remember { mutableStateOf(isRecorderOn) }
     var submissionSuccess by remember { mutableStateOf(false) }
 
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
@@ -283,7 +285,8 @@ fun TesterFeedbackScreen() = FlorisScreen {
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Zero-leak airgap • PII auto-redaction • Passwords & vaults excluded",
+                        text = "Reports are encrypted and sent to the developer over the internet. " +
+                            "Emails and card numbers are taken out first.",
                         fontSize = 10.5.sp,
                         color = TextMuted,
                     )
@@ -566,33 +569,35 @@ fun TesterFeedbackScreen() = FlorisScreen {
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Attach Flight Recorder Snippet",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = "Attaches last 30 typing actions to help debug typos",
-                            fontSize = 10.5.sp,
-                            color = TextMuted,
+                if (isRecorderOn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Attach Flight Recorder Snippet",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Attaches up to 30 typing actions from the last day to help debug typos",
+                                fontSize = 10.5.sp,
+                                color = TextMuted,
+                            )
+                        }
+                        Switch(
+                            checked = attachFlightLogs,
+                            onCheckedChange = { attachFlightLogs = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = CyberEmerald,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = CardBorder,
+                            ),
                         )
                     }
-                    Switch(
-                        checked = attachFlightLogs,
-                        onCheckedChange = { attachFlightLogs = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = CyberEmerald,
-                            uncheckedThumbColor = TextMuted,
-                            uncheckedTrackColor = CardBorder,
-                        ),
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -605,7 +610,11 @@ fun TesterFeedbackScreen() = FlorisScreen {
                         val bmpToEncode = attachedBitmap
                         scope.launch(Dispatchers.IO) {
                             val flightLogs = if (attachFlightLogs) {
-                                FlightRecorderManager.readRecentRecords(context, limit = 30).joinToString("\n")
+                                val yesterday = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                                FlightRecorderManager
+                                    .recordsSince(FlightRecorderManager.readRecentRecords(context, limit = 30), yesterday)
+                                    .joinToString("\n")
+                                    .ifEmpty { null }
                             } else null
 
                             var screenshotB64: String? = null

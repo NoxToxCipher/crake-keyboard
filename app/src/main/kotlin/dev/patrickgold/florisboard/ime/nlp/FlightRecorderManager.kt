@@ -20,6 +20,7 @@ import android.content.Context
 import android.util.Log
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.text.key.KeyVariation
+import dev.patrickgold.florisboard.keyboardManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -222,6 +223,7 @@ object FlightRecorderManager {
     private fun isLoggingAllowed(keyVariation: KeyVariation? = null, packageName: String? = null): Boolean {
         if (!prefs.devtools.flightRecorderEnabled.get()) return false
         if (keyVariation == KeyVariation.PASSWORD) return false
+        if (appContext?.keyboardManager()?.value?.activeState?.isIncognitoMode == true) return false
         if (packageName != null) {
             val pkg = packageName.lowercase()
             if (pkg.contains("keepass") || pkg.contains("bitwarden") || pkg.contains("1password") ||
@@ -478,6 +480,7 @@ object FlightRecorderManager {
         triggerWord: String,
         isRecordedGuess: Boolean = false,
     ) {
+        if (!isLoggingAllowed()) return
         val record = Record(
             mode = InputMode.TYPING,
             action = ActionType.EASTER_EGG_TRIGGERED,
@@ -621,6 +624,13 @@ object FlightRecorderManager {
             }
         }.getOrDefault(emptyList())
     }
+
+    /** Those of [records] written at [since] or later. One that does not say when is left out. */
+    internal fun recordsSince(records: List<String>, since: Long): List<String> = records.filter { line ->
+        (TIMESTAMP.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L) >= since
+    }
+
+    private val TIMESTAMP = "\"timestamp\"\\s*:\\s*(\\d+)".toRegex()
 
     fun scrubVolatileBuffers() {
         lastCommittedWord = null
