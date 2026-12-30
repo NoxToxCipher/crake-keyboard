@@ -1158,8 +1158,8 @@ The defect the benches exposed: the frequency term was
 `(freq/255).clamp(0.1,1.0) * 15.0` on a compressed 0-255 scale, so the whole
 span from corpus junk to "the" was worth 11.5 points while the geometry
 terms in the same sum swing 25 to 100 on one stroke. Six deliberate glides
-of "hello" in the captured corpus committed "jericho", "horatio", "hidalgo"
-and "hetero". Shipped in 00c334064: a logistic prior over the same scale
+of "hello" in the captured corpus committed "hello" three times and
+"heavily", "jericho" and "horatio" once each. Shipped in 00c334064: a logistic prior over the same scale
 (span 28, midpoint 215, slope 20 — flat below 170 so junk is uniformly junk,
 flat above 245 so "common" versus "very common" is left to the geometry),
 bigram context weighted x2.5 so evidence about THIS sentence still outranks
@@ -1168,8 +1168,8 @@ only, a turn-skeleton misfit term off the RDP-simplified path, and a rule
 that the best-fitting shape keeps slot 3 whatever the prior says.
 
 Measured, reproduced independently in the main tree, five noise seeds:
-bench top-1 mean 88.2% -> 96.9% (89.0 -> 96.5 on the shipped seed), top-3
-97.5% -> 99.2%; gold 9/12 -> 11/12 top-1 and 11/12 -> 12/12 top-3. Suite
+bench top-1 mean 88.2% -> 95.9% (89.0 -> 96.5 on the shipped seed), top-3
+97.5% -> 99.2% on that seed; gold 9/12 -> 11/12 top-1 and 11/12 -> 12/12 top-3. Suite
 green. Honest cost: words in the 150-199 frequency band lose top-1 87.8% ->
 84.0%, with top-3 flat (98.3% -> 98.2%) — a rare word is demoted, not lost.
 

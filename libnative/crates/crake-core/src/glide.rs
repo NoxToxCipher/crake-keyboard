@@ -78,8 +78,8 @@ pub const GLIDE_COMMIT_MIN_FREQ: u32 = 150;
 /// "the" — an 11.5-point span — while the geometry terms in the same sum
 /// routinely swing 25 to 100 points on one stroke. A rare word whose ideal
 /// path happened to fit a messy stroke a fraction better therefore beat the
-/// word the person meant: six deliberate glides of "hello" in the captured
-/// corpus committed "jericho", "horatio", "hidalgo" and "hetero". (That
+/// word the person meant: of six deliberate glides of "hello" in the
+/// captured corpus, three committed "heavily", "jericho" and "horatio". (That
 /// term's lower `.clamp(0.1, ..)` could only fire below freq 26 and was
 /// dead code on the shipped dictionary, whose floor is 60.)
 ///

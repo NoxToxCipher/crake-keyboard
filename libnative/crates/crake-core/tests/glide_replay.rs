@@ -17,13 +17,14 @@
 //!
 //! It is a REPORT, not a gate, and the agreement number is not a score to
 //! push upwards. `top` is what the device build answered, and that build
-//! was frequently wrong: the same corpus holds six deliberate glides of
-//! "hello" that it committed as "jericho", "horatio", "hidalgo" and
-//! "hetero". Agreeing with it more would mean being wrong more. What each
+//! was frequently wrong: of six deliberate glides of "hello" in the same
+//! corpus it committed three as "heavily", "jericho" and "horatio".
+//! Agreeing with it more would mean being wrong more. What each
 //! stroke actually MEANT is pinned in glide_gold.rs, which is the file that
 //! gates real-stroke accuracy. Agreement here stood at 26/36 before the
-//! frequency prior of 2026-09-21 and 22/36 after, and the four strokes it
-//! lost are four the device had got wrong.
+//! frequency prior of 2026-09-21 and 22/36 after. Two of the four strokes it
+//! lost are labelled "hello" and are now right; the other two ("arte" ->
+//! "are", "sack" -> "suck") have no label, so nothing here can score them.
 //!
 //! (A long-stroke assertion used to sit in the agreement branch, where it
 //! compared two values the branch had already found equal. It was removed
