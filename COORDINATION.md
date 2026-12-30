@@ -1207,3 +1207,59 @@ The lesson for the next attempt: the 600-word bench cannot see the
 extra-letter-rides-along failure, because it only asks whether the intended
 word ranks first. glide_eval's hand-built cases are the guard for that, and
 they have to stay green.
+
+### 2026-12-31 — Review of typing, touch, clipboard and settings (25 one-topic commits)
+
+Field reports that started it: "beetle" typed "qld" and the reverse, "wild"
+became a web-style name the keyboard had learned, "rhe" stayed as it was, and an update seemed to wipe the
+owner's preferences.
+
+**Learning**
+- Changing your mind is not a typo. Deleting a word and typing a different
+  one used to teach a correction from the first to the second. A pair is now
+  learned only when the two words could be a slip of each other.
+- A learned correction never redefines a real word. American to British
+  spelling is the one exception.
+- One backspace straight after a correction gives back the typed word.
+  Refusing the same correction twice retires it. Long-press a suggestion for
+  Forget.
+
+**Engine**
+- `known_words.txt` (SCOWL, licence included) plus `LOCAL_WORDS` hold real
+  words the frequency list lacks. They are never corrected away and never
+  offered above a common word.
+- Three-letter slips come from the closed list `THREE_LETTER_SLIPS`. A
+  frequency threshold was tried first and changed names and real words ("the
+  loo" to "the look", "and kay" to "and may"). A new entry needs a plausible
+  slip and must not be a word, a name or an abbreviation people use.
+- The previous word is ignored across a sentence end.
+- When the sentence rule corrects a word, the word as typed stays within the
+  first three suggestions. Two-letter table corrections can still push it
+  further along.
+- Slip costs use the drawn key centres. Learned aim belongs to the hit test
+  only; using it twice pulled some neighbours out of reach.
+
+**Typing**
+- A fast space waits for the correction still being worked out. That was the
+  cause of "rhe": the space arrived before the suggestion did.
+- Next-word flicks, picked words and glided words check the text on both
+  sides before adding a space.
+- Easter eggs match whole words.
+- `CrakeGlideTrace` is written only while the flight recorder is on.
+
+**Settings and themes**
+- Preferences were never wiped. After an update the theme was looked up before
+  the theme list was ready, and the plain fallback stayed until restart: 5 of
+  35 restarts before the fix, 0 of 30 after. Layouts and long-press menus used
+  the same lookup.
+- After 6 September nothing is sent, whichever button is pressed. The check is
+  in `DiagnosticSyncManager.performSync`.
+- The clipboard history is a plain database in the app's private folder.
+  Screens that called it encrypted now say what it is. Encrypting it for real
+  is not built. Backups are plain zip files.
+
+**Measured** (300 commonest words with every one-key slip, 31,208 cases):
+right 25,953 to 26,589, wrong 1,223 to 1,029. App 228 tests, Rust 341.
+
+**Still open:** a low thumb on c, v, b or n can type a space; slow or wobbly
+glides pick long words; the QR sync page uses a fixed default key.
