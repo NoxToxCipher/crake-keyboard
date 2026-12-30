@@ -68,7 +68,11 @@ pub fn process_incoming_text(raw: &str) -> IncomingClip {
     let scrubbed = metascrub_text(raw);
     let shield_hit = classify_clip_text(&scrubbed.cleaned_text);
     let boreal_hit = shared_scanner()
-        .map(|s| !s.scan_text(&scrubbed.cleaned_text).is_empty())
+        .map(|s| {
+            s.scan_text(&scrubbed.cleaned_text).iter().any(|hit| {
+                hit.rule_name != "Credit_Card_Pattern" || holds_card_number(&scrubbed.cleaned_text)
+            })
+        })
         .unwrap_or(false);
     telemetry::record_clip(
         scrubbed.invisible_chars_removed as u64,
@@ -89,24 +93,62 @@ pub fn classify_clip_text(text: &str) -> bool {
     is_likely_otp_or_sensitive(text) || inspect_text(text).is_secret_detected
 }
 
-/// Heuristic for OTPs and verification codes: 4-8 digit numeric codes,
-/// `XXX-XXXX` style alphanumeric codes, or accompanying wording.
+/// Whether a whole run of digits is a card number, check digit included. The
+/// pattern alone also fits one in six 16-digit listing numbers in a link.
+fn holds_card_number(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_digit()).any(|run| {
+        let looks_right = match run.len() {
+            13 => run.starts_with('4'),
+            16 => run.starts_with('4') || matches!(run.as_bytes(), [b'5', b'1'..=b'5', ..]),
+            _ => false,
+        };
+        looks_right && passes_luhn(run)
+    })
+}
+
+fn passes_luhn(digits: &str) -> bool {
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let d = u32::from(b - b'0') * if i % 2 == 1 { 2 } else { 1 };
+            if d > 9 { d - 9 } else { d }
+        })
+        .sum();
+    sum % 10 == 0
+}
+
+/// Heuristic for OTPs and verification codes: a bare six-digit code, an
+/// `AB3-9XYZ` style code, or accompanying wording.
+///
+/// A hit hides the clip and deletes it a minute later, pinned or not, so an
+/// everyday copy must not be one. Every number of four to eight digits was
+/// (a price, a year, a phone extension), so was "full-time", and "footpath"
+/// has "otp" in it. A code of another length still counts when its message
+/// says what it is, or when the app it came from marks it as sensitive.
 pub fn is_likely_otp_or_sensitive(text: &str) -> bool {
     let clean = text.trim();
-    let len = clean.chars().count();
-    if (4..=8).contains(&len) && clean.chars().all(|c| c.is_ascii_digit()) {
+    if clean.len() == 6 && clean.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
     if let Some((head, tail)) = clean.split_once('-') {
         let group_ok = |s: &str| {
-            (3..=4).contains(&s.chars().count()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+            (3..=4).contains(&s.len())
+                && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         };
-        if group_ok(head) && group_ok(tail) {
+        if group_ok(head)
+            && group_ok(tail)
+            && clean.bytes().any(|b| b.is_ascii_uppercase())
+            && clean.bytes().any(|b| b.is_ascii_digit())
+        {
             return true;
         }
     }
     let lower = clean.to_lowercase();
-    lower.contains("otp") || lower.contains("passcode") || lower.contains("verification code")
+    lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "otp")
+        || lower.contains("passcode")
+        || lower.contains("verification code")
 }
 
 /// Returns the ids of clips the given retention rules say must be removed.
@@ -240,12 +282,11 @@ mod tests {
     #[test]
     fn test_otp_heuristic() {
         assert!(is_likely_otp_or_sensitive("123456"));
-        assert!(is_likely_otp_or_sensitive(" 4821 "));
-        assert!(is_likely_otp_or_sensitive("12345678"));
+        assert!(is_likely_otp_or_sensitive(" 948302 "));
+        assert!(is_likely_otp_or_sensitive("your OTP: 1234"));
         assert!(!is_likely_otp_or_sensitive("123"));
         assert!(!is_likely_otp_or_sensitive("123456789"));
         assert!(is_likely_otp_or_sensitive("AB3-9XYZ"));
-        assert!(is_likely_otp_or_sensitive("abc-def"));
         assert!(!is_likely_otp_or_sensitive("ab-cdef"));
         assert!(!is_likely_otp_or_sensitive("well-known"));
         assert!(is_likely_otp_or_sensitive("Your OTP is ready"));
@@ -253,6 +294,45 @@ mod tests {
         assert!(is_likely_otp_or_sensitive("Verification Code: see above"));
         assert!(!is_likely_otp_or_sensitive("hello world"));
         assert!(!is_likely_otp_or_sensitive("meet at 10am"));
+    }
+
+    #[test]
+    fn everyday_copies_are_not_hidden_and_deleted() {
+        for text in [
+            "4000",
+            "1500",
+            "2026",
+            "38123456",
+            "1048233",
+            "123-456",
+            "064-000",
+            "full-time",
+            "half-time",
+            "mid-week",
+            "The van is parked on the footpath out the front",
+            "can you turn the hotplate off",
+            "low carbon footprint",
+            // Listing and post numbers: long runs that hold a card-like part,
+            // and one of card length that fails the check digit.
+            "https://www.facebook.com/marketplace/item/4111111111111112",
+            "https://x.com/someone/status/1948302417263549184",
+            "33ABC1234567801000930901",
+        ] {
+            assert!(!process_incoming_text(text).is_sensitive, "{text}");
+        }
+    }
+
+    #[test]
+    fn codes_and_cards_are_still_caught() {
+        for text in [
+            "948302",
+            "AB3-9XYZ",
+            "Your OTP is ready",
+            "4111111111111111",
+            "card 5500005555555559 exp 01/30",
+        ] {
+            assert!(process_incoming_text(text).is_sensitive, "{text}");
+        }
     }
 
     #[test]

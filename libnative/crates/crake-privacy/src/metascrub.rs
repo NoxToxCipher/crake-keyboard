@@ -49,18 +49,58 @@ pub fn strip_invisible_characters(text: &str) -> (String, usize) {
     if text.is_empty() {
         return (String::new(), 0);
     }
+    let chars: Vec<char> = text.chars().collect();
     let mut cleaned = String::with_capacity(text.len());
     let mut removed = 0;
+    // Where a flag's tag characters end, once its black flag has been seen.
+    let mut flag_end = 0;
 
-    for c in text.chars() {
-        if is_invisible_char(c) {
-            removed += 1;
-        } else {
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\u{1F3F4}' {
+            flag_end = i + 1 + subdivision_tags(&chars[i + 1..]);
+        }
+        if !is_invisible_char(c) || i < flag_end || joins_its_neighbours(&chars, i) {
             cleaned.push(c);
+        } else {
+            removed += 1;
         }
     }
 
     (cleaned, removed)
+}
+
+/// Whether the joiner at `i` is part of the writing: between two pictures it
+/// makes them one (a shrug, a family, the rainbow flag), and between two
+/// letters of a joining script it is spelling. Without it they fall apart.
+fn joins_its_neighbours(chars: &[char], i: usize) -> bool {
+    let is_zwj = chars[i] == '\u{200D}';
+    if !is_zwj && chars[i] != '\u{200C}' {
+        return false;
+    }
+    let (Some(&before), Some(&after)) = (i.checked_sub(1).and_then(|p| chars.get(p)), chars.get(i + 1)) else {
+        return false;
+    };
+    let is_picture = |c: char| {
+        matches!(c as u32, 0x1F000..=0x1FAFF | 0x2190..=0x21FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF)
+    };
+    let joins = |c: char| matches!(c as u32, 0x0600..=0x08FF | 0x0900..=0x0DFF | 0xFB50..=0xFEFC);
+    (is_zwj && (is_picture(before) || before == '\u{FE0F}') && is_picture(after))
+        || (joins(before) && joins(after))
+}
+
+/// How many characters after a black flag spell one of the three flags that
+/// are made this way. Any others there could hide a message.
+fn subdivision_tags(after_flag: &[char]) -> usize {
+    ["gbeng", "gbsct", "gbwls"]
+        .iter()
+        .find_map(|region| {
+            let tags = region
+                .bytes()
+                .filter_map(|b| char::from_u32(0xE0000 + u32::from(b)))
+                .chain(['\u{E007F}']);
+            after_flag.iter().copied().take(6).eq(tags).then_some(6)
+        })
+        .unwrap_or(0)
 }
 
 /// Full MetaScrub pipeline: cleans invisible watermarks and purges tracking URLs.
@@ -88,6 +128,35 @@ pub fn metascrub_text(text: &str) -> MetaScrubResult {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn joined_emoji_and_spelling_joiners_survive() {
+        for text in [
+            "\u{1F937}\u{200D}\u{2642}\u{FE0F}",
+            "\u{1F926}\u{1F3FD}\u{200D}\u{2640}\u{FE0F}",
+            "\u{2764}\u{FE0F}\u{200D}\u{1F525}",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+            "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+        ] {
+            assert_eq!(strip_invisible_characters(text), (text.to_string(), 0));
+        }
+    }
+
+    #[test]
+    fn hidden_marks_are_still_removed() {
+        for (text, clean) in [
+            ("he\u{200B}llo\u{200D} wor\u{200C}ld\u{FEFF}", "hello world"),
+            ("hi\u{E0067}\u{E0062}", "hi"),
+            ("\u{1F3F4}\u{E0068}\u{E0069}\u{E007F}", "\u{1F3F4}"),
+            ("\u{1F525}\u{200D}\u{200D}\u{1F525}", "\u{1F525}\u{1F525}"),
+        ] {
+            let (once, _) = strip_invisible_characters(text);
+            assert_eq!(once, clean);
+            assert_eq!(strip_invisible_characters(&once), (once.clone(), 0));
+        }
+    }
 
     #[test]
     fn test_zero_width_space_removal() {
