@@ -48,7 +48,8 @@ object ShadowHitTest {
 
     /** Uploads a laid-out keyboard's touch bounds; returns the generation or -1. */
     fun uploadLayout(keyboard: TextKeyboard): Int {
-        if (!enabled) return -1
+        // In every build: learning where a person's taps land needs the keys.
+        if (!FlorisNative.isAvailable()) return -1
         return try {
             val flat = FloatArray(keyboard.keyCount * 4)
             // Per-key labels so the native side can learn per-key touch

@@ -1185,24 +1185,13 @@ pub extern "system" fn Java_org_florisboard_libnative_FlorisNative_nativeGlideSe
 
     // The same geometry feeds the Gaussian touch model, so autocorrect slip
     // costs always describe the layout the user is actually typing on
-    // (Dvorak gets Dvorak neighbours, not a hardcoded union table). Learned
-    // per-key touch offsets shift each centre to where THIS user actually
-    // taps. Locks here are taken strictly SEQUENTIALLY (each guard dropped
-    // before the next is acquired) — no nesting, no ordering hazard.
-    let offsets: std::collections::HashMap<char, (f32, f32)> = match HIT_TESTER.read() {
-        Ok(tester) => keys
-            .iter()
-            .map(|k| (k.character, tester.offset_for(k.character)))
-            .collect(),
-        Err(_) => Default::default(),
-    };
-    let model_keys: Vec<(char, f32, f32)> = keys
-        .iter()
-        .map(|k| {
-            let (dx, dy) = offsets.get(&k.character).copied().unwrap_or((0.0, 0.0));
-            (k.character, k.center.x + dx, k.center.y + dy)
-        })
-        .collect();
+    // (Dvorak gets Dvorak neighbours, not a hardcoded union table). These are
+    // the DRAWN centres on purpose. Where this user's taps land is the hit
+    // test's business, and it has already been allowed for when a letter gets
+    // here. Shifting the keys as well pulled some neighbours out of each
+    // other's reach, and their slips were no longer corrected.
+    let model_keys: Vec<(char, f32, f32)> =
+        keys.iter().map(|k| (k.character, k.center.x, k.center.y)).collect();
     if let Ok(mut engine) = NLP_ENGINE.write() {
         engine.set_touch_model(crake_core::TouchModel::from_layout(&model_keys));
     }
